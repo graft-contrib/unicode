@@ -1,0 +1,6 @@
+import {
+  "moonbitlang/core/debug",
+  "graft-contrib/unicode/ucd",
+}
+
+pkgtype(kind: "library")

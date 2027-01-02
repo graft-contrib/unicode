@@ -1,0 +1,1648 @@
+///|
+/// Compile-time character class DSL parser, ASCII 128-bit (`lo : UInt64`,
+/// `hi : UInt64`) constant bitmask folder, dead-code-eliminated non-ASCII
+/// `@ucd` code emitter, and LSP tokenizer/completion catalog for `@unicode.char_class!`.
+
+///|
+priv enum ClassExpr {
+  Range(Int32, Int32)
+  GeneralCat(String)
+  CatGroup(String)
+  Prop(String)
+  MathCls(String)
+  AsciiClass(String)
+  Not(ClassExpr)
+  Union(Array[ClassExpr])
+  Inter(Array[ClassExpr])
+  Diff(ClassExpr, ClassExpr)
+}
+
+///|
+priv struct ClassLexTok {
+  kind : String // "ident" | "char" | "pipe" | "amp" | "minus" | "bang" | "range" | "range_excl" | "lparen" | "rparen" | "eof"
+  text : String
+  char_val : Int32
+  start : Int32
+  end : Int32
+}
+
+///|
+priv struct ClassError {
+  start : Int32
+  end : Int32
+  message : String
+}
+
+///|
+fn is_ident_start_cu(cu : Int32) -> Bool {
+  (cu >= 0x41 && cu <= 0x5A) || (cu >= 0x61 && cu <= 0x7A) || cu == 0x5F
+}
+
+///|
+fn is_ident_cont_cu(cu : Int32) -> Bool {
+  is_ident_start_cu(cu) || (cu >= 0x30 && cu <= 0x39)
+}
+
+///|
+fn parse_char_escape(s : String, i : Int32) -> Result[(
+  Int32,
+  Int32,
+), ClassError] {
+  let len = s.length()
+  if i >= len {
+    return Err(
+      {
+        start: i - 1,
+        end: len,
+        message: "unterminated escape in char literal",
+      },
+    )
+  }
+  let cu = s.code_unit_at(i).to_int()
+  match cu {
+    0x27 => Ok((0x27, i + 1))
+    0x22 => Ok((0x22, i + 1))
+    0x5C => Ok((0x5C, i + 1))
+    0x6E => Ok((0x0A, i + 1))
+    0x72 => Ok((0x0D, i + 1))
+    0x74 => Ok((0x09, i + 1))
+    0x62 => Ok((0x08, i + 1))
+    0x30 => Ok((0x00, i + 1))
+    0x78 => {
+      if i + 2 >= len {
+        return Err(
+          {
+            start: i - 1,
+            end: len,
+            message: "incomplete \\xHH escape in char literal",
+          },
+        )
+      }
+      guard hex_digit_val(s.code_unit_at(i + 1).to_int()) is Some(hi) else {
+        return Err(
+          {
+            start: i - 1,
+            end: i + 2,
+            message: "invalid hex digit in \\xHH escape",
+          },
+        )
+      }
+      guard hex_digit_val(s.code_unit_at(i + 2).to_int()) is Some(lo) else {
+        return Err(
+          {
+            start: i - 1,
+            end: i + 3,
+            message: "invalid hex digit in \\xHH escape",
+          },
+        )
+      }
+      Ok(((hi << 4) | lo, i + 3))
+    }
+    0x75 =>
+      if i + 1 < len && s.code_unit_at(i + 1).to_int() == 0x7B {
+        let mut j = i + 2
+        let mut code = 0
+        let mut digits = 0
+        while j < len && s.code_unit_at(j).to_int() != 0x7D {
+          guard hex_digit_val(s.code_unit_at(j).to_int()) is Some(d) else {
+            return Err(
+              {
+                start: j,
+                end: j + 1,
+                message: "invalid hex digit in \\u{...} escape",
+              },
+            )
+          }
+          if digits >= 6 {
+            return Err(
+              {
+                start: i - 1,
+                end: j + 1,
+                message: "\\u{...} escape exceeds 6 hex digits",
+              },
+            )
+          }
+          code = (code << 4) | d
+          digits += 1
+          j += 1
+        }
+        if j >= len ||
+          digits == 0 ||
+          code > 0x10FFFF ||
+          (code >= 0xD800 && code <= 0xDFFF) {
+          return Err(
+            {
+              start: i - 1,
+              end: if j < len { j + 1 } else { len },
+              message: "invalid Unicode scalar in \\u{...} escape",
+            },
+          )
+        }
+        Ok((code, j + 1))
+      } else {
+        Err(
+          {
+            start: i - 1,
+            end: i + 1,
+            message: "expected \\u{...} Unicode scalar escape",
+          },
+        )
+      }
+    _ =>
+      Err(
+        { start: i - 1, end: i + 1, message: "unknown char escape sequence", },
+      )
+  }
+}
+
+///|
+fn lex_char_class(src : String) -> Result[Array[ClassLexTok], ClassError] {
+  let out : Array[ClassLexTok] = []
+  let len = src.length()
+  let mut i = 0
+  while i < len {
+    let cu = src.code_unit_at(i).to_int()
+    if cu == 0x20 || cu == 0x09 || cu == 0x0A || cu == 0x0D {
+      i += 1
+      continue
+    }
+    if cu == 0x7C {
+      out.push({ kind: "pipe", text: "|", char_val: 0, start: i, end: i + 1, })
+      i += 1
+    } else if cu == 0x26 {
+      out.push({ kind: "amp", text: "&", char_val: 0, start: i, end: i + 1, })
+      i += 1
+    } else if cu == 0x2D {
+      out.push({ kind: "minus", text: "-", char_val: 0, start: i, end: i + 1, })
+      i += 1
+    } else if cu == 0x21 || cu == 0x7E {
+      out.push(
+        {
+          kind: "bang",
+          text: src.clamped_view(start=i, end=i + 1).to_owned(),
+          char_val: 0,
+          start: i,
+          end: i + 1,
+        },
+      )
+      i += 1
+    } else if cu == 0x28 {
+      out.push(
+        { kind: "lparen", text: "(", char_val: 0, start: i, end: i + 1, },
+      )
+      i += 1
+    } else if cu == 0x29 {
+      out.push(
+        { kind: "rparen", text: ")", char_val: 0, start: i, end: i + 1, },
+      )
+      i += 1
+    } else if cu == 0x2E &&
+      i + 1 < len &&
+      src.code_unit_at(i + 1).to_int() == 0x2E {
+      if i + 2 < len && src.code_unit_at(i + 2).to_int() == 0x3D {
+        out.push(
+          { kind: "range", text: "..=", char_val: 0, start: i, end: i + 3, },
+        )
+        i += 3
+      } else if i + 2 < len && src.code_unit_at(i + 2).to_int() == 0x3C {
+        out.push(
+          {
+            kind: "range_excl",
+            text: "..<",
+            char_val: 0,
+            start: i,
+            end: i + 3,
+          },
+        )
+        i += 3
+      } else {
+        out.push(
+          { kind: "range", text: "..", char_val: 0, start: i, end: i + 2, },
+        )
+        i += 2
+      }
+    } else if cu == 0x27 {
+      let start = i
+      i += 1
+      if i >= len {
+        return Err(
+          { start, end: len, message: "unterminated character literal", },
+        )
+      }
+      let (cp, after_ch) = if src.code_unit_at(i).to_int() == 0x5C {
+        match parse_char_escape(src, i + 1) {
+          Ok(pair) => pair
+          Err(e) => return Err(e)
+        }
+      } else if src.code_unit_at(i).to_int() == 0x27 {
+        return Err({ start, end: i + 1, message: "empty character literal", })
+      } else {
+        decode_scalar_at(src, i)
+      }
+      if after_ch >= len || src.code_unit_at(after_ch).to_int() != 0x27 {
+        return Err(
+          {
+            start,
+            end: if after_ch < len { after_ch + 1 } else { len },
+            message: "expected closing '\'' in character literal",
+          },
+        )
+      }
+      let end = after_ch + 1
+      out.push(
+        {
+          kind: "char",
+          text: src.clamped_view(start~, end~).to_owned(),
+          char_val: cp,
+          start,
+          end,
+        },
+      )
+      i = end
+    } else if is_ident_start_cu(cu) {
+      let start = i
+      i += 1
+      while i < len && is_ident_cont_cu(src.code_unit_at(i).to_int()) {
+        i += 1
+      }
+      out.push(
+        {
+          kind: "ident",
+          text: src.clamped_view(start~, end=i).to_owned(),
+          char_val: 0,
+          start,
+          end: i,
+        },
+      )
+    } else {
+      return Err(
+        {
+          start: i,
+          end: i + 1,
+          message: "unexpected character in char_class expression at offset \{i}",
+        },
+      )
+    }
+  }
+  out.push({ kind: "eof", text: "", char_val: 0, start: len, end: len, })
+  Ok(out)
+}
+
+///|
+fn is_valid_general_category(name : String) -> Bool {
+  match name {
+    "Cn"
+    | "Cc"
+    | "Cf"
+    | "Co"
+    | "Cs"
+    | "Ll"
+    | "Lm"
+    | "Lo"
+    | "Lt"
+    | "Lu"
+    | "Mc"
+    | "Me"
+    | "Mn"
+    | "Nd"
+    | "Nl"
+    | "No"
+    | "Pc"
+    | "Pd"
+    | "Pe"
+    | "Pf"
+    | "Pi"
+    | "Po"
+    | "Ps"
+    | "Sc"
+    | "Sk"
+    | "Sm"
+    | "So"
+    | "Zl"
+    | "Zp"
+    | "Zs" => true
+    _ => false
+  }
+}
+
+///|
+fn expand_cat_group(name : String) -> Array[String]? {
+  match name {
+    "L" => Some(["Lu", "Ll", "Lt", "Lm", "Lo"])
+    "LC" => Some(["Lu", "Ll", "Lt"])
+    "M" => Some(["Mn", "Mc", "Me"])
+    "N" => Some(["Nd", "Nl", "No"])
+    "P" => Some(["Pc", "Pd", "Ps", "Pe", "Pi", "Pf", "Po"])
+    "S" => Some(["Sm", "Sc", "Sk", "So"])
+    "Z" => Some(["Zs", "Zl", "Zp"])
+    "C" => Some(["Cc", "Cf", "Cs", "Co", "Cn"])
+    _ => None
+  }
+}
+
+///|
+fn canonical_prop_name(name : String) -> String? {
+  match name {
+    "White_Space" | "Whitespace" | "WSpace" => Some("White_Space")
+    "Emoji" => Some("Emoji")
+    "Emoji_Presentation" => Some("Emoji_Presentation")
+    "Emoji_Modifier" => Some("Emoji_Modifier")
+    "Emoji_Modifier_Base" => Some("Emoji_Modifier_Base")
+    "Emoji_Component" => Some("Emoji_Component")
+    "Extended_Pictographic" => Some("Extended_Pictographic")
+    "Regional_Indicator" => Some("Regional_Indicator")
+    "Default_Ignorable" | "Default_Ignorable_Code_Point" =>
+      Some("Default_Ignorable")
+    "Variation_Selector" => Some("Variation_Selector")
+    "Cased" => Some("Cased")
+    "Case_Ignorable" => Some("Case_Ignorable")
+    "Soft_Dotted" => Some("Soft_Dotted")
+    "Math" => Some("Math")
+    "Alphabetic" | "Alpha" => Some("Alphabetic")
+    "Lowercase" | "Lower" => Some("Lowercase")
+    "Uppercase" | "Upper" => Some("Uppercase")
+    "ID_Start" | "IDS" => Some("ID_Start")
+    "ID_Continue" | "IDC" => Some("ID_Continue")
+    "XID_Start" | "XIDS" => Some("XID_Start")
+    "XID_Continue" | "XIDC" => Some("XID_Continue")
+    "Pattern_Syntax" | "Pat_Syn" => Some("Pattern_Syntax")
+    "Pattern_White_Space" | "Pat_WS" => Some("Pattern_White_Space")
+    "Diacritic" | "Dia" => Some("Diacritic")
+    "Dash" => Some("Dash")
+    "Quotation_Mark" | "QMark" => Some("Quotation_Mark")
+    "Hex_Digit" | "Hex" => Some("Hex_Digit")
+    "ASCII_Hex_Digit" | "AHex" => Some("ASCII_Hex_Digit")
+    "Deprecated" | "Dep" => Some("Deprecated")
+    "Noncharacter" | "Noncharacter_Code_Point" | "NChar" => Some("Noncharacter")
+    "Bidi_Control" | "Bidi_C" => Some("Bidi_Control")
+    "Join_Control" | "Join_C" => Some("Join_Control")
+    _ => None
+  }
+}
+
+///|
+fn canonical_math_class_name(name : String) -> String? {
+  match name {
+    "Math_Normal" => Some("Normal")
+    "Math_Alphabetic" => Some("Alphabetic")
+    "Math_Binary" => Some("Binary")
+    "Math_Closing" => Some("Closing")
+    "Math_Diacritic" => Some("Diacritic")
+    "Math_Fence" => Some("Fence")
+    "Math_GlyphPart" => Some("GlyphPart")
+    "Math_Large" => Some("Large")
+    "Math_Opening" => Some("Opening")
+    "Math_Punctuation" => Some("Punctuation")
+    "Math_Relation" => Some("Relation")
+    "Math_Space" => Some("Space")
+    "Math_Unary" => Some("Unary")
+    "Math_Vary" => Some("Vary")
+    "Math_Special" => Some("Special")
+    _ => None
+  }
+}
+
+///|
+fn is_ascii_shorthand(name : String) -> Bool {
+  match name {
+    "Ascii"
+    | "Ascii_Alpha"
+    | "Ascii_Digit"
+    | "Ascii_Alnum"
+    | "Ascii_Hex"
+    | "Ascii_Lower"
+    | "Ascii_Upper"
+    | "Ascii_Space" => true
+    _ => false
+  }
+}
+
+///|
+priv struct ClassParser {
+  toks : Array[ClassLexTok]
+  mut pos : Int32
+}
+
+///|
+fn ClassParser::peek(self : ClassParser) -> ClassLexTok {
+  self.toks[self.pos]
+}
+
+///|
+fn ClassParser::next(self : ClassParser) -> ClassLexTok {
+  let t = self.toks[self.pos]
+  if self.pos + 1 < self.toks.length() {
+    self.pos += 1
+  }
+  t
+}
+
+///|
+/// Grammar (lowest to highest precedence):
+///   union := inter ('|' inter)*
+///   inter := diff ('&' diff)*
+///   diff  := unary ('-' unary)*
+///   unary := ('!' | '~') unary | primary
+///   primary := '(' union ')' | char (('..' | '..=' | '..<') char)? | ident
+fn ClassParser::parse_union(
+  self : ClassParser,
+) -> Result[ClassExpr, ClassError] {
+  let first = match self.parse_inter() {
+    Ok(e) => e
+    Err(err) => return Err(err)
+  }
+  let items : Array[ClassExpr] = [first]
+  while self.peek().kind == "pipe" {
+    ignore(self.next())
+    match self.parse_inter() {
+      Ok(e) => items.push(e)
+      Err(err) => return Err(err)
+    }
+  }
+  if items.length() == 1 {
+    Ok(items[0])
+  } else {
+    Ok(Union(items))
+  }
+}
+
+///|
+fn ClassParser::parse_inter(
+  self : ClassParser,
+) -> Result[ClassExpr, ClassError] {
+  let first = match self.parse_diff() {
+    Ok(e) => e
+    Err(err) => return Err(err)
+  }
+  let items : Array[ClassExpr] = [first]
+  while self.peek().kind == "amp" {
+    ignore(self.next())
+    match self.parse_diff() {
+      Ok(e) => items.push(e)
+      Err(err) => return Err(err)
+    }
+  }
+  if items.length() == 1 {
+    Ok(items[0])
+  } else {
+    Ok(Inter(items))
+  }
+}
+
+///|
+fn ClassParser::parse_diff(
+  self : ClassParser,
+) -> Result[ClassExpr, ClassError] {
+  let mut lhs = match self.parse_unary() {
+    Ok(e) => e
+    Err(err) => return Err(err)
+  }
+  while self.peek().kind == "minus" {
+    ignore(self.next())
+    match self.parse_unary() {
+      Ok(rhs) => lhs = Diff(lhs, rhs)
+      Err(err) => return Err(err)
+    }
+  }
+  Ok(lhs)
+}
+
+///|
+fn ClassParser::parse_unary(
+  self : ClassParser,
+) -> Result[ClassExpr, ClassError] {
+  if self.peek().kind == "bang" {
+    ignore(self.next())
+    match self.parse_unary() {
+      Ok(inner) => Ok(Not(inner))
+      Err(err) => Err(err)
+    }
+  } else {
+    self.parse_primary()
+  }
+}
+
+///|
+fn ClassParser::parse_primary(
+  self : ClassParser,
+) -> Result[ClassExpr, ClassError] {
+  let t = self.peek()
+  if t.kind == "lparen" {
+    ignore(self.next())
+    let inner = match self.parse_union() {
+      Ok(e) => e
+      Err(err) => return Err(err)
+    }
+    if self.peek().kind != "rparen" {
+      let cur = self.peek()
+      return Err(
+        {
+          start: cur.start,
+          end: if cur.end > cur.start { cur.end } else { cur.start + 1 },
+          message: "expected closing ')' in char_class expression",
+        },
+      )
+    }
+    ignore(self.next())
+    return Ok(inner)
+  }
+  if t.kind == "char" {
+    ignore(self.next())
+    let lo = t.char_val
+    let next_k = self.peek().kind
+    if next_k == "range" || next_k == "range_excl" {
+      let is_excl = next_k == "range_excl"
+      let op_tok = self.next()
+      let hi_tok = self.peek()
+      if hi_tok.kind != "char" {
+        return Err(
+          {
+            start: hi_tok.start,
+            end: if hi_tok.end > hi_tok.start {
+              hi_tok.end
+            } else {
+              op_tok.end
+            },
+            message: "expected character literal after '\{op_tok.text}'",
+          },
+        )
+      }
+      ignore(self.next())
+      let hi = if is_excl { hi_tok.char_val - 1 } else { hi_tok.char_val }
+      if lo > hi {
+        return Err(
+          {
+            start: t.start,
+            end: hi_tok.end,
+            message: "empty or reversed character range \{format_code_point(lo)}..\{format_code_point(hi_tok.char_val)}",
+          },
+        )
+      }
+      return Ok(Range(lo, hi))
+    }
+    return Ok(Range(lo, lo))
+  }
+  if t.kind == "ident" {
+    ignore(self.next())
+    let name = t.text
+    if is_valid_general_category(name) {
+      return Ok(GeneralCat(name))
+    }
+    if expand_cat_group(name) is Some(_) {
+      return Ok(CatGroup(name))
+    }
+    if canonical_prop_name(name) is Some(canon) {
+      return Ok(Prop(canon))
+    }
+    if canonical_math_class_name(name) is Some(mc) {
+      return Ok(MathCls(mc))
+    }
+    if is_ascii_shorthand(name) {
+      return Ok(AsciiClass(name))
+    }
+    return Err(
+      {
+        start: t.start,
+        end: t.end,
+        message: "unknown character class or property '\{name}' (expected GeneralCategory like Lu/Ll/Nd, group L/N/P/S/M/Z/C, property like White_Space/Emoji, or Ascii_* shorthand)",
+      },
+    )
+  }
+  Err(
+    {
+      start: t.start,
+      end: if t.end > t.start { t.end } else { t.start + 1 },
+      message: "expected character class term (category, property, 'c', 'a'..'z', '!', or '(')",
+    },
+  )
+}
+
+///|
+fn parse_char_class_expr(src : String) -> Result[ClassExpr, ClassError] {
+  let toks = match lex_char_class(src) {
+    Ok(ts) => ts
+    Err(e) => return Err(e)
+  }
+  if toks.length() == 1 && toks[0].kind == "eof" {
+    return Err(
+      { start: 0, end: src.length(), message: "empty char_class expression", },
+    )
+  }
+  let p : ClassParser = { toks, pos: 0, }
+  let expr = match p.parse_union() {
+    Ok(e) => e
+    Err(err) => return Err(err)
+  }
+  let tail = p.peek()
+  if tail.kind != "eof" {
+    return Err(
+      {
+        start: tail.start,
+        end: tail.end,
+        message: "unexpected token '\{tail.text}' in char_class expression",
+      },
+    )
+  }
+  Ok(expr)
+}
+
+///|
+/// Exact Unicode 18.0.0 General_Category for ASCII code points `0..127`.
+fn ascii_gc(cp : Int32) -> String {
+  if cp <= 0x1F || cp == 0x7F {
+    "Cc"
+  } else if cp == 0x20 {
+    "Zs"
+  } else if cp == 0x24 {
+    "Sc"
+  } else if cp == 0x28 || cp == 0x5B || cp == 0x7B {
+    "Ps"
+  } else if cp == 0x29 || cp == 0x5D || cp == 0x7D {
+    "Pe"
+  } else if cp == 0x2B ||
+    cp == 0x3C ||
+    cp == 0x3D ||
+    cp == 0x3E ||
+    cp == 0x7C ||
+    cp == 0x7E {
+    "Sm"
+  } else if cp == 0x2D {
+    "Pd"
+  } else if cp >= 0x30 && cp <= 0x39 {
+    "Nd"
+  } else if cp >= 0x41 && cp <= 0x5A {
+    "Lu"
+  } else if cp == 0x5E || cp == 0x60 {
+    "Sk"
+  } else if cp == 0x5F {
+    "Pc"
+  } else if cp >= 0x61 && cp <= 0x7A { "Ll" } else { "Po" }
+}
+
+///|
+/// Exact Unicode 18.0.0 binary property membership for ASCII code points `0..127`.
+fn ascii_prop_matches(prop : String, cp : Int32) -> Bool {
+  match prop {
+    "White_Space" | "Pattern_White_Space" =>
+      (cp >= 0x09 && cp <= 0x0D) || cp == 0x20
+    "Emoji" | "Emoji_Component" =>
+      cp == 0x23 || cp == 0x2A || (cp >= 0x30 && cp <= 0x39)
+    "Cased" | "Alphabetic" | "ID_Start" | "XID_Start" =>
+      (cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A)
+    "Lowercase" => cp >= 0x61 && cp <= 0x7A
+    "Uppercase" => cp >= 0x41 && cp <= 0x5A
+    "ID_Continue" | "XID_Continue" =>
+      (cp >= 0x30 && cp <= 0x39) ||
+        (cp >= 0x41 && cp <= 0x5A) ||
+        (cp >= 0x61 && cp <= 0x7A) ||
+        cp == 0x5F
+    "Case_Ignorable" =>
+      cp == 0x27 || cp == 0x2E || cp == 0x3A || cp == 0x5E || cp == 0x60
+    "Soft_Dotted" => cp == 0x69 || cp == 0x6A
+    "Math" =>
+      cp == 0x2B ||
+        cp == 0x3C ||
+        cp == 0x3D ||
+        cp == 0x3E ||
+        cp == 0x5E ||
+        cp == 0x7C ||
+        cp == 0x7E
+    "Pattern_Syntax" =>
+      (cp >= 0x21 && cp <= 0x2F) ||
+        (cp >= 0x3A && cp <= 0x40) ||
+        (cp >= 0x5B && cp <= 0x5E) ||
+        cp == 0x60 ||
+        (cp >= 0x7B && cp <= 0x7E)
+    "Diacritic" => cp == 0x5E || cp == 0x60
+    "Dash" => cp == 0x2D
+    "Quotation_Mark" => cp == 0x22 || cp == 0x27
+    "Hex_Digit" | "ASCII_Hex_Digit" =>
+      (cp >= 0x30 && cp <= 0x39) ||
+        (cp >= 0x41 && cp <= 0x46) ||
+        (cp >= 0x61 && cp <= 0x66)
+    _ => false
+  }
+}
+
+///|
+/// Exact UTR #25 rev. 17 MathClass for ASCII code points `0..127`.
+fn ascii_math_class(cp : Int32) -> String? {
+  if (cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A) {
+    Some("Alphabetic")
+  } else if cp >= 0x30 && cp <= 0x39 {
+    Some("Normal")
+  } else {
+    match cp {
+      0x20 => Some("Space")
+      0x21 | 0x29 | 0x5D | 0x7D => Some("Closing")
+      0x23 | 0x24 | 0x25 | 0x26 | 0x2A | 0x2D | 0x40 | 0x5E | 0x5F | 0x7E =>
+        Some("Normal")
+      0x28 | 0x5B | 0x7B => Some("Opening")
+      0x2B => Some("Vary")
+      0x2C | 0x2E | 0x3A | 0x3B | 0x3F => Some("Punctuation")
+      0x2F | 0x5C => Some("Binary")
+      0x3C | 0x3D | 0x3E => Some("Relation")
+      0x60 => Some("Diacritic")
+      0x7C => Some("Fence")
+      _ => None
+    }
+  }
+}
+
+///|
+fn ascii_shorthand_matches(name : String, cp : Int32) -> Bool {
+  match name {
+    "Ascii" => cp >= 0 && cp < 128
+    "Ascii_Alpha" => (cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A)
+    "Ascii_Digit" => cp >= 0x30 && cp <= 0x39
+    "Ascii_Alnum" =>
+      (cp >= 0x30 && cp <= 0x39) ||
+        (cp >= 0x41 && cp <= 0x5A) ||
+        (cp >= 0x61 && cp <= 0x7A)
+    "Ascii_Hex" =>
+      (cp >= 0x30 && cp <= 0x39) ||
+        (cp >= 0x41 && cp <= 0x46) ||
+        (cp >= 0x61 && cp <= 0x66)
+    "Ascii_Lower" => cp >= 0x61 && cp <= 0x7A
+    "Ascii_Upper" => cp >= 0x41 && cp <= 0x5A
+    "Ascii_Space" => (cp >= 0x09 && cp <= 0x0D) || cp == 0x20
+    _ => false
+  }
+}
+
+///|
+fn eval_class_ascii_cp(expr : ClassExpr, cp : Int32) -> Bool {
+  match expr {
+    Range(lo, hi) => cp >= lo && cp <= hi
+    GeneralCat(gc) => ascii_gc(cp) == gc
+    CatGroup(grp) =>
+      match expand_cat_group(grp) {
+        Some(cats) => cats.contains(ascii_gc(cp))
+        None => false
+      }
+    Prop(prop) => ascii_prop_matches(prop, cp)
+    MathCls(mc) => ascii_math_class(cp) == Some(mc)
+    AsciiClass(sh) => ascii_shorthand_matches(sh, cp)
+    Not(inner) => !eval_class_ascii_cp(inner, cp)
+    Union(xs) => {
+      for x in xs {
+        if eval_class_ascii_cp(x, cp) {
+          return true
+        }
+      }
+      false
+    }
+    Inter(xs) => {
+      for x in xs {
+        if !eval_class_ascii_cp(x, cp) {
+          return false
+        }
+      }
+      true
+    }
+    Diff(a, b) => eval_class_ascii_cp(a, cp) && !eval_class_ascii_cp(b, cp)
+  }
+}
+
+///|
+/// Folds all ASCII matches (`0..127`) of `expr` into two 64-bit bitmasks
+/// `(lo_mask, hi_mask)` where bit `cp` of `lo_mask` covers `0..63` and bit
+/// `cp - 64` of `hi_mask` covers `64..127`.
+fn fold_ascii_bitmasks(expr : ClassExpr) -> (UInt64, UInt64) {
+  let mut lo : UInt64 = 0UL
+  let mut hi : UInt64 = 0UL
+  for cp in 0..<64 {
+    if eval_class_ascii_cp(expr, cp) {
+      lo = lo | (1UL << cp)
+    }
+  }
+  for cp in 64..<128 {
+    if eval_class_ascii_cp(expr, cp) {
+      hi = hi | (1UL << (cp - 64))
+    }
+  }
+  (lo, hi)
+}
+
+///|
+/// Target resolution mode for generated `@ucd` symbol calls.
+priv enum UcdTarget {
+  Bare
+  Canonical(String)
+  ExplicitAlias(String)
+}
+
+///|
+/// Simplifies non-ASCII (`cp >= 128`) boolean expression representation to eliminate
+/// dead ASCII-only sub-expressions and coalesce GeneralCategory matches.
+priv enum NonAsciiPred {
+  Const(Bool)
+  Expr(@elab.Quote)
+}
+
+///|
+fn quote_bool(b : Bool) -> @elab.Quote {
+  @graft.quote! { $b }
+}
+
+///|
+fn ucd_prop_call(target : UcdTarget, prop : String) -> @elab.Quote {
+  let fn_name = match prop {
+    "White_Space" => "is_white_space_cp"
+    "Emoji" => "is_emoji_cp"
+    "Emoji_Presentation" => "is_emoji_presentation_cp"
+    "Emoji_Modifier" => "is_emoji_modifier_cp"
+    "Emoji_Modifier_Base" => "is_emoji_modifier_base_cp"
+    "Emoji_Component" => "is_emoji_component_cp"
+    "Extended_Pictographic" => "is_extended_pictographic_cp"
+    "Regional_Indicator" => "is_regional_indicator_cp"
+    "Default_Ignorable" => "is_default_ignorable_cp"
+    "Variation_Selector" => "is_variation_selector_cp"
+    "Cased" => "is_cased_cp"
+    "Case_Ignorable" => "is_case_ignorable_cp"
+    "Soft_Dotted" => "is_soft_dotted_cp"
+    "Math" => "is_math_cp"
+    "Alphabetic" => "is_alphabetic_cp"
+    "Lowercase" => "is_lowercase_cp"
+    "Uppercase" => "is_uppercase_cp"
+    "ID_Start" => "is_id_start_cp"
+    "ID_Continue" => "is_id_continue_cp"
+    "XID_Start" => "is_xid_start_cp"
+    "XID_Continue" => "is_xid_continue_cp"
+    "Pattern_Syntax" => "is_pattern_syntax_cp"
+    "Pattern_White_Space" => "is_pattern_white_space_cp"
+    "Diacritic" => "is_diacritic_cp"
+    "Dash" => "is_dash_cp"
+    "Quotation_Mark" => "is_quotation_mark_cp"
+    "Hex_Digit" => "is_hex_digit_cp"
+    "ASCII_Hex_Digit" => "is_ascii_hex_digit_cp"
+    "Deprecated" => "is_deprecated_cp"
+    "Noncharacter" => "is_noncharacter_cp"
+    "Bidi_Control" => "is_bidi_control_cp"
+    "Join_Control" => "is_join_control_cp"
+    _ => return quote_bool(false)
+  }
+  match target {
+    Bare => {
+      let f = @elab.Ident::raw(fn_name)
+      @graft.quote! { $f(cp) }
+    }
+    Canonical(pkg) => {
+      let f = @elab.Ident::pkg(pkg, fn_name)
+      @graft.quote! { $f(cp) }
+    }
+    ExplicitAlias(alias_name) => {
+      let al = @elab.Ident::raw(alias_name)
+      let f = @elab.Ident::raw(fn_name)
+      @graft.quote! { @$al.$f(cp) }
+    }
+  }
+}
+
+///|
+fn emit_gc_match(target : UcdTarget, cats : Array[String]) -> @elab.Quote {
+  let dedup : Array[@elab.Ident] = []
+  let seen : Array[String] = []
+  for c in cats {
+    if !seen.contains(c) {
+      seen.push(c)
+      dedup.push(@elab.Ident::raw(c))
+    }
+  }
+  match target {
+    ExplicitAlias(alias_name) => {
+      let al = @elab.Ident::raw(alias_name)
+      let f = @elab.Ident::raw("general_category_cp")
+      if dedup.length() == 1 {
+        let only = dedup[0]
+        @graft.quote! { @$al.$f(cp) == $only }
+      } else {
+        @graft.quote! { match @$al.$f(cp) { $*(dedup, " | ") => true; _ => false } }
+      }
+    }
+    Bare => {
+      let f = @elab.Ident::raw("general_category_cp")
+      if dedup.length() == 1 {
+        let only = dedup[0]
+        @graft.quote! { $f(cp) == $only }
+      } else {
+        @graft.quote! { match $f(cp) { $*(dedup, " | ") => true; _ => false } }
+      }
+    }
+    Canonical(pkg) => {
+      let f = @elab.Ident::pkg(pkg, "general_category_cp")
+      if dedup.length() == 1 {
+        let only = dedup[0]
+        @graft.quote! { $f(cp) == $only }
+      } else {
+        @graft.quote! { match $f(cp) { $*(dedup, " | ") => true; _ => false } }
+      }
+    }
+  }
+}
+
+///|
+fn emit_mc_match(target : UcdTarget, classes : Array[String]) -> @elab.Quote {
+  let pats : Array[@elab.Quote] = []
+  let seen : Array[String] = []
+  for c in classes {
+    if !seen.contains(c) {
+      seen.push(c)
+      let id = @elab.Ident::raw(c)
+      pats.push(@graft.quote! { Some($id) })
+    }
+  }
+  match target {
+    ExplicitAlias(alias_name) => {
+      let al = @elab.Ident::raw(alias_name)
+      let f = @elab.Ident::raw("math_class_cp")
+      if pats.length() == 1 {
+        let only = pats[0]
+        @graft.quote! { @$al.$f(cp) == $only }
+      } else {
+        @graft.quote! { match @$al.$f(cp) { $*(pats, " | ") => true; _ => false } }
+      }
+    }
+    Bare => {
+      let f = @elab.Ident::raw("math_class_cp")
+      if pats.length() == 1 {
+        let only = pats[0]
+        @graft.quote! { $f(cp) == $only }
+      } else {
+        @graft.quote! { match $f(cp) { $*(pats, " | ") => true; _ => false } }
+      }
+    }
+    Canonical(pkg) => {
+      let f = @elab.Ident::pkg(pkg, "math_class_cp")
+      if pats.length() == 1 {
+        let only = pats[0]
+        @graft.quote! { $f(cp) == $only }
+      } else {
+        @graft.quote! { match $f(cp) { $*(pats, " | ") => true; _ => false } }
+      }
+    }
+  }
+}
+
+///|
+fn emit_non_ascii_pred(expr : ClassExpr, target : UcdTarget) -> NonAsciiPred {
+  match expr {
+    AsciiClass(_) => Const(false)
+    Range(lo, hi) =>
+      if hi < 128 {
+        Const(false)
+      } else {
+        let eff_lo = if lo < 128 { 128 } else { lo }
+        if eff_lo == hi {
+          Expr(@graft.quote! { cp == $eff_lo })
+        } else if eff_lo == 128 && hi >= 0x10FFFF {
+          Const(true)
+        } else if eff_lo == 128 {
+          Expr(@graft.quote! { cp <= $hi })
+        } else if hi >= 0x10FFFF {
+          Expr(@graft.quote! { cp >= $eff_lo })
+        } else {
+          Expr(@graft.quote! { (cp >= $eff_lo && cp <= $hi) })
+        }
+      }
+    GeneralCat(gc) => Expr(emit_gc_match(target, [gc]))
+    CatGroup(grp) =>
+      match expand_cat_group(grp) {
+        Some(cats) => Expr(emit_gc_match(target, cats))
+        None => Const(false)
+      }
+    Prop("ASCII_Hex_Digit") => Const(false)
+    Prop(prop) => Expr(ucd_prop_call(target, prop))
+    MathCls(mc) => Expr(emit_mc_match(target, [mc]))
+    Not(inner) =>
+      match emit_non_ascii_pred(inner, target) {
+        Const(b) => Const(!b)
+        Expr(q) => Expr(@graft.quote! { !($q) })
+      }
+    Union(xs) => {
+      let gc_cats : Array[String] = []
+      let mc_classes : Array[String] = []
+      let other_terms : Array[@elab.Quote] = []
+      for x in xs {
+        match x {
+          GeneralCat(gc) => gc_cats.push(gc)
+          CatGroup(grp) =>
+            if expand_cat_group(grp) is Some(cats) {
+              for c in cats {
+                gc_cats.push(c)
+              }
+            }
+          MathCls(mc) => mc_classes.push(mc)
+          _ =>
+            match emit_non_ascii_pred(x, target) {
+              Const(true) => return Const(true)
+              Const(false) => ()
+              Expr(q) => other_terms.push(q)
+            }
+        }
+      }
+      if !gc_cats.is_empty() {
+        other_terms.push(emit_gc_match(target, gc_cats))
+      }
+      if !mc_classes.is_empty() {
+        other_terms.push(emit_mc_match(target, mc_classes))
+      }
+      if other_terms.is_empty() {
+        Const(false)
+      } else if other_terms.length() == 1 {
+        Expr(other_terms[0])
+      } else {
+        Expr(@graft.quote! { ($*(other_terms, " || ")) })
+      }
+    }
+    Inter(xs) => {
+      let terms : Array[@elab.Quote] = []
+      for x in xs {
+        match emit_non_ascii_pred(x, target) {
+          Const(false) => return Const(false)
+          Const(true) => ()
+          Expr(q) => terms.push(q)
+        }
+      }
+      if terms.is_empty() {
+        Const(true)
+      } else if terms.length() == 1 {
+        Expr(terms[0])
+      } else {
+        Expr(@graft.quote! { ($*(terms, " && ")) })
+      }
+    }
+    Diff(a, b) =>
+      match (emit_non_ascii_pred(a, target), emit_non_ascii_pred(b, target)) {
+        (Const(false), _) => Const(false)
+        (_, Const(true)) => Const(false)
+        (lhs, Const(false)) => lhs
+        (Const(true), Expr(rq)) => Expr(@graft.quote! { !($rq) })
+        (Expr(lq), Expr(rq)) => Expr(@graft.quote! { ($lq && !($rq)) })
+      }
+  }
+}
+
+///|
+/// Compiles a character class DSL expression into a MoonBit
+/// predicate closure `(Char) -> Bool` with O(1) 2-instruction `UInt64` ASCII
+/// bitmask fast paths and minimal dead-code-eliminated non-ASCII `@ucd` checks.
+fn compile_char_class(
+  dsl : String,
+  target~ : UcdTarget = Canonical("graft-contrib/unicode/ucd"),
+) -> Result[(@elab.Quote, UInt64, UInt64, String), ClassError] {
+  let expr = match parse_char_class_expr(dsl) {
+    Ok(e) => e
+    Err(err) => return Err(err)
+  }
+  let (lo_mask, hi_mask) = fold_ascii_bitmasks(expr)
+  let non_ascii = emit_non_ascii_pred(expr, target)
+  let non_ascii_q = match non_ascii {
+    Const(true) => quote_bool(true)
+    Const(false) => quote_bool(false)
+    Expr(q) => q
+  }
+  let non_ascii_code = non_ascii_q.render_debug()
+  let all_ones : UInt64 = 0xFFFF_FFFF_FFFF_FFFFUL
+  let code_q = if lo_mask == 0UL && hi_mask == 0UL {
+    match non_ascii {
+      Const(false) => @graft.quote! { fn(_ch : Char) -> Bool { false } }
+      _ =>
+        @graft.quote! {
+          fn(ch : Char) -> Bool {
+            let cp = ch.to_int()
+            if cp < 128 {
+              false
+            } else {
+              $non_ascii_q
+            }
+          }
+        }
+    }
+  } else if lo_mask == all_ones && hi_mask == all_ones {
+    match non_ascii {
+      Const(true) => @graft.quote! { fn(_ch : Char) -> Bool { true } }
+      _ =>
+        @graft.quote! {
+          fn(ch : Char) -> Bool {
+            let cp = ch.to_int()
+            if cp < 128 {
+              true
+            } else {
+              $non_ascii_q
+            }
+          }
+        }
+    }
+  } else {
+    let lo_branch = if lo_mask == 0UL {
+      @graft.quote! { false }
+    } else if lo_mask == all_ones {
+      @graft.quote! { true }
+    } else {
+      @graft.quote! { (($lo_mask >> cp) & 1UL) != 0UL }
+    }
+    let hi_branch = if hi_mask == 0UL {
+      @graft.quote! { false }
+    } else if hi_mask == all_ones {
+      @graft.quote! { true }
+    } else {
+      @graft.quote! { (($hi_mask >> (cp - 64)) & 1UL) != 0UL }
+    }
+    @graft.quote! {
+      fn(ch : Char) -> Bool {
+        let cp = ch.to_int()
+        if cp < 64 {
+          $lo_branch
+        } else if cp < 128 {
+          $hi_branch
+        } else {
+          $non_ascii_q
+        }
+      }
+    }
+  }
+  Ok((code_q, lo_mask, hi_mask, non_ascii_code))
+}
+
+///|
+/// Formats a compact human-readable preview of ASCII characters matched by `(lo, hi)`.
+fn describe_ascii_masks(lo : UInt64, hi : UInt64) -> String {
+  let sb = StringBuilder()
+  let mut count = 0
+  let mut shown = 0
+  for cp in 0..<128 {
+    let bit = if cp < 64 {
+      ((lo >> cp) & 1UL) != 0UL
+    } else {
+      ((hi >> (cp - 64)) & 1UL) != 0UL
+    }
+    if bit {
+      count += 1
+      if shown < 48 {
+        if cp >= 0x21 && cp <= 0x7E {
+          sb.write_char(cp.unsafe_to_char())
+          shown += 1
+        }
+      }
+    }
+  }
+  if count == 0 {
+    "none (0 ASCII scalars)"
+  } else {
+    let preview = sb.to_string()
+    if preview.is_empty() {
+      "\{count} ASCII control/space scalar(s)"
+    } else if count > shown {
+      "\{count} ASCII scalars (`\{preview}`...)"
+    } else {
+      "\{count} ASCII scalars (`\{preview}`)"
+    }
+  }
+}
+
+///|
+/// Produces LSP semantic tokens for a `char_class!` DSL string body at base `base_span` + UTF-16 offset `base_off`.
+fn tokenize_char_class_lsp(
+  dsl : String,
+  base_span : @elab.Span,
+  base_off : Int32,
+) -> Array[@elab.SemanticToken] {
+  let out : Array[@elab.SemanticToken] = []
+  let toks = match lex_char_class(dsl) {
+    Ok(ts) => ts
+    Err(_) => return out
+  }
+  for t in toks {
+    if t.kind == "eof" {
+      break
+    }
+    let sp = base_span.subspan(base_off + t.start, base_off + t.end)
+    match t.kind {
+      "ident" =>
+        if is_valid_general_category(t.text) ||
+          expand_cat_group(t.text) is Some(_) ||
+          canonical_math_class_name(t.text) is Some(_) {
+          out.push(@elab.SemanticToken::enum_member(sp))
+        } else if canonical_prop_name(t.text) is Some(_) ||
+          is_ascii_shorthand(t.text) {
+          out.push(@elab.SemanticToken::type_(sp))
+        } else {
+          out.push(@elab.SemanticToken::variable(sp))
+        }
+      "char" => out.push(@elab.SemanticToken::string(sp))
+      "pipe" | "amp" | "minus" | "bang" | "range" | "range_excl" =>
+        out.push(@elab.SemanticToken::operator(sp))
+      _ => ()
+    }
+  }
+  out
+}
+
+///|
+/// Full completion catalog for `char_class!` IDE queries.
+fn char_class_completions(
+  prefix : String,
+  replace_span : @elab.Span,
+) -> Array[@elab.Completion] {
+  let catalog : Array[(String, String, String, String, Int32)] = [
+    ("Lu", "GeneralCategory", "Uppercase letter", "enumMember", 0),
+    ("Ll", "GeneralCategory", "Lowercase letter", "enumMember", 0),
+    ("Lt", "GeneralCategory", "Titlecase letter", "enumMember", 1),
+    ("Lm", "GeneralCategory", "Modifier letter", "enumMember", 1),
+    (
+      "Lo",
+      "GeneralCategory",
+      "Other letter (CJK, Arabic, Hebrew, etc.)",
+      "enumMember",
+      0,
+    ),
+    ("Nd", "GeneralCategory", "Decimal digit number", "enumMember", 0),
+    ("Nl", "GeneralCategory", "Letter number", "enumMember", 2),
+    ("No", "GeneralCategory", "Other number", "enumMember", 2),
+    ("Mn", "GeneralCategory", "Nonspacing combining mark", "enumMember", 1),
+    ("Mc", "GeneralCategory", "Spacing combining mark", "enumMember", 2),
+    ("Me", "GeneralCategory", "Enclosing combining mark", "enumMember", 2),
+    (
+      "Pc",
+      "GeneralCategory",
+      "Connector punctuation (e.g. '_')",
+      "enumMember",
+      1,
+    ),
+    ("Pd", "GeneralCategory", "Dash punctuation", "enumMember", 1),
+    ("Ps", "GeneralCategory", "Open punctuation", "enumMember", 2),
+    ("Pe", "GeneralCategory", "Close punctuation", "enumMember", 2),
+    ("Pi", "GeneralCategory", "Initial quote punctuation", "enumMember", 2),
+    ("Pf", "GeneralCategory", "Final quote punctuation", "enumMember", 2),
+    ("Po", "GeneralCategory", "Other punctuation", "enumMember", 2),
+    ("Sm", "GeneralCategory", "Math symbol", "enumMember", 2),
+    ("Sc", "GeneralCategory", "Currency symbol", "enumMember", 2),
+    ("Sk", "GeneralCategory", "Modifier symbol", "enumMember", 2),
+    ("So", "GeneralCategory", "Other symbol", "enumMember", 2),
+    ("Zs", "GeneralCategory", "Space separator", "enumMember", 1),
+    ("Zl", "GeneralCategory", "Line separator", "enumMember", 2),
+    ("Zp", "GeneralCategory", "Paragraph separator", "enumMember", 2),
+    ("Cc", "GeneralCategory", "Control character", "enumMember", 2),
+    ("Cf", "GeneralCategory", "Format control character", "enumMember", 2),
+    ("Cs", "GeneralCategory", "Surrogate code point", "enumMember", 3),
+    ("Co", "GeneralCategory", "Private-use code point", "enumMember", 3),
+    ("Cn", "GeneralCategory", "Unassigned code point", "enumMember", 3),
+    ("L", "Category Group", "Any letter (`Lu | Ll | Lt | Lm | Lo`)", "type", 0),
+    ("LC", "Category Group", "Cased letter (`Lu | Ll | Lt`)", "type", 1),
+    ("M", "Category Group", "Any combining mark (`Mn | Mc | Me`)", "type", 1),
+    ("N", "Category Group", "Any number (`Nd | Nl | No`)", "type", 1),
+    (
+      "P",
+      "Category Group",
+      "Any punctuation (`Pc | Pd | Ps | Pe | Pi | Pf | Po`)",
+      "type",
+      1,
+    ),
+    ("S", "Category Group", "Any symbol (`Sm | Sc | Sk | So`)", "type", 1),
+    ("Z", "Category Group", "Any separator (`Zs | Zl | Zp`)", "type", 1),
+    (
+      "C",
+      "Category Group",
+      "Any other/control (`Cc | Cf | Cs | Co | Cn`)",
+      "type",
+      2,
+    ),
+    (
+      "White_Space",
+      "Unicode Property",
+      "Unicode `White_Space` property",
+      "type",
+      0,
+    ),
+    ("Emoji", "Unicode Property", "Unicode `Emoji` property", "type", 1),
+    (
+      "Emoji_Presentation",
+      "Unicode Property",
+      "Default emoji presentation",
+      "type",
+      1,
+    ),
+    (
+      "Emoji_Modifier",
+      "Unicode Property",
+      "Fitzpatrick skin-tone modifiers",
+      "type",
+      2,
+    ),
+    (
+      "Emoji_Modifier_Base",
+      "Unicode Property",
+      "Emoji modifier base",
+      "type",
+      2,
+    ),
+    ("Emoji_Component", "Unicode Property", "Emoji component", "type", 2),
+    (
+      "Extended_Pictographic",
+      "Unicode Property",
+      "UAX #29 Extended_Pictographic",
+      "type",
+      1,
+    ),
+    (
+      "Regional_Indicator",
+      "Unicode Property",
+      "Regional Indicator flag symbols (`U+1F1E6..U+1F1FF`)",
+      "type",
+      2,
+    ),
+    (
+      "Default_Ignorable",
+      "Unicode Property",
+      "Default_Ignorable_Code_Point",
+      "type",
+      2,
+    ),
+    (
+      "Variation_Selector",
+      "Unicode Property",
+      "Unicode Variation_Selector",
+      "type",
+      2,
+    ),
+    ("Cased", "Unicode Property", "Unicode `Cased` property", "type", 1),
+    (
+      "Case_Ignorable",
+      "Unicode Property",
+      "Unicode `Case_Ignorable` property",
+      "type",
+      2,
+    ),
+    (
+      "Soft_Dotted",
+      "Unicode Property",
+      "Unicode `Soft_Dotted` property",
+      "type",
+      2,
+    ),
+    ("Math", "Unicode Property", "Unicode `Math` property", "type", 1),
+    (
+      "Alphabetic",
+      "Unicode Property",
+      "Unicode `Alphabetic` property",
+      "type",
+      1,
+    ),
+    (
+      "Lowercase",
+      "Unicode Property",
+      "Unicode `Lowercase` property",
+      "type",
+      1,
+    ),
+    (
+      "Uppercase",
+      "Unicode Property",
+      "Unicode `Uppercase` property",
+      "type",
+      1,
+    ),
+    ("ID_Start", "Unicode Property", "UAX #31 `ID_Start`", "type", 0),
+    ("ID_Continue", "Unicode Property", "UAX #31 `ID_Continue`", "type", 0),
+    ("XID_Start", "Unicode Property", "UAX #31 `XID_Start`", "type", 0),
+    ("XID_Continue", "Unicode Property", "UAX #31 `XID_Continue`", "type", 0),
+    (
+      "Pattern_Syntax",
+      "Unicode Property",
+      "UAX #31 `Pattern_Syntax`",
+      "type",
+      1,
+    ),
+    (
+      "Pattern_White_Space",
+      "Unicode Property",
+      "UAX #31 `Pattern_White_Space`",
+      "type",
+      1,
+    ),
+    (
+      "Diacritic",
+      "Unicode Property",
+      "Unicode `Diacritic` property",
+      "type",
+      2,
+    ),
+    ("Dash", "Unicode Property", "Unicode `Dash` property", "type", 2),
+    (
+      "Quotation_Mark",
+      "Unicode Property",
+      "Unicode `Quotation_Mark` property",
+      "type",
+      2,
+    ),
+    (
+      "Hex_Digit",
+      "Unicode Property",
+      "Unicode `Hex_Digit` property",
+      "type",
+      2,
+    ),
+    (
+      "ASCII_Hex_Digit",
+      "Unicode Property",
+      "Unicode `ASCII_Hex_Digit` property (ASCII-only)",
+      "type",
+      2,
+    ),
+    (
+      "Deprecated",
+      "Unicode Property",
+      "Unicode `Deprecated` property",
+      "type",
+      3,
+    ),
+    (
+      "Noncharacter",
+      "Unicode Property",
+      "Unicode `Noncharacter_Code_Point` property",
+      "type",
+      3,
+    ),
+    (
+      "Bidi_Control",
+      "Unicode Property",
+      "Unicode `Bidi_Control` (UTS #39 Trojan Source controls)",
+      "type",
+      2,
+    ),
+    (
+      "Join_Control",
+      "Unicode Property",
+      "Unicode `Join_Control` (`U+200C` ZWNJ / `U+200D` ZWJ)",
+      "type",
+      2,
+    ),
+    (
+      "Math_Normal",
+      "UTR #25 MathClass",
+      "Normal math symbol or digit (`N`)",
+      "enumMember",
+      2,
+    ),
+    (
+      "Math_Alphabetic",
+      "UTR #25 MathClass",
+      "Math alphabetic letter (`A`)",
+      "enumMember",
+      2,
+    ),
+    (
+      "Math_Binary",
+      "UTR #25 MathClass",
+      "Math binary operator (`B`)",
+      "enumMember",
+      1,
+    ),
+    (
+      "Math_Closing",
+      "UTR #25 MathClass",
+      "Math closing delimiter (`C`)",
+      "enumMember",
+      1,
+    ),
+    (
+      "Math_Diacritic",
+      "UTR #25 MathClass",
+      "Math diacritic / accent (`D`)",
+      "enumMember",
+      2,
+    ),
+    (
+      "Math_Fence",
+      "UTR #25 MathClass",
+      "Math fence delimiter (`F`)",
+      "enumMember",
+      2,
+    ),
+    (
+      "Math_GlyphPart",
+      "UTR #25 MathClass",
+      "Math extensible glyph part (`G`)",
+      "enumMember",
+      3,
+    ),
+    (
+      "Math_Large",
+      "UTR #25 MathClass",
+      "Math large n-ary operator (`L`)",
+      "enumMember",
+      1,
+    ),
+    (
+      "Math_Opening",
+      "UTR #25 MathClass",
+      "Math opening delimiter (`O`)",
+      "enumMember",
+      1,
+    ),
+    (
+      "Math_Punctuation",
+      "UTR #25 MathClass",
+      "Math punctuation (`P`)",
+      "enumMember",
+      2,
+    ),
+    (
+      "Math_Relation",
+      "UTR #25 MathClass",
+      "Math relation or arrow (`R`)",
+      "enumMember",
+      1,
+    ),
+    ("Math_Space", "UTR #25 MathClass", "Math space (`S`)", "enumMember", 2),
+    (
+      "Math_Unary",
+      "UTR #25 MathClass",
+      "Math unary operator (`U`)",
+      "enumMember",
+      2,
+    ),
+    (
+      "Math_Vary",
+      "UTR #25 MathClass",
+      "Math unary/binary operator (`V`)",
+      "enumMember",
+      2,
+    ),
+    (
+      "Math_Special",
+      "UTR #25 MathClass",
+      "Math special character (`X`)",
+      "enumMember",
+      3,
+    ),
+    (
+      "Ascii",
+      "ASCII Shorthand",
+      "Pure ASCII (`0x00..0x7F`, zero `@ucd` calls)",
+      "keyword",
+      1,
+    ),
+    (
+      "Ascii_Alpha",
+      "ASCII Shorthand",
+      "ASCII letters `'A'..'Z' | 'a'..'z'`",
+      "keyword",
+      1,
+    ),
+    ("Ascii_Digit", "ASCII Shorthand", "ASCII digits `'0'..'9'`", "keyword", 1),
+    (
+      "Ascii_Alnum",
+      "ASCII Shorthand",
+      "ASCII alphanumeric `'0'..'9' | 'A'..'Z' | 'a'..'z'`",
+      "keyword",
+      1,
+    ),
+    (
+      "Ascii_Hex",
+      "ASCII Shorthand",
+      "ASCII hex digits `'0'..'9' | 'A'..'F' | 'a'..'f'`",
+      "keyword",
+      1,
+    ),
+    (
+      "Ascii_Lower",
+      "ASCII Shorthand",
+      "ASCII lowercase `'a'..'z'`",
+      "keyword",
+      2,
+    ),
+    (
+      "Ascii_Upper",
+      "ASCII Shorthand",
+      "ASCII uppercase `'A'..'Z'`",
+      "keyword",
+      2,
+    ),
+    (
+      "Ascii_Space",
+      "ASCII Shorthand",
+      "ASCII whitespace `'\\t'..'\\r' | ' '`",
+      "keyword",
+      2,
+    ),
+  ]
+  let out : Array[@elab.Completion] = []
+  for item in catalog {
+    let (label, detail, documentation, kind, prio) = item
+    if @elab.prefix_match_rank(label, prefix) is Some(0 | 1) {
+      out.push(
+        @elab.Completion::new(
+          label,
+          detail~,
+          documentation~,
+          kind~,
+          sort_priority=prio,
+          replace_span~,
+        ),
+      )
+    }
+  }
+  out
+}

@@ -1,0 +1,818 @@
+///|
+/// Returns `true` iff UTF-16 offset `off` sits between a valid high surrogate
+/// (`0xD800..=0xDBFF`) and low surrogate (`0xDC00..=0xDFFF`).
+fn is_mid_surrogate_at(text : StringView, off : Int32) -> Bool {
+  if off <= 0 || off >= text.length() {
+    return false
+  }
+  let u1 = text.code_unit_at(off - 1).to_int()
+  let u2 = text.code_unit_at(off).to_int()
+  u1 >= 0xD800 && u1 <= 0xDBFF && u2 >= 0xDC00 && u2 <= 0xDFFF
+}
+
+///|
+/// Validated UTF-16 scalar boundary offset that never sits inside a UTF-16
+/// surrogate pair. Constructor is intentionally private so unverified offsets
+/// cannot be forged.
+#valtype
+#derive(Eq, Hash, Debug)
+pub struct CharBoundary {
+  offset : Int32
+}
+
+///|
+/// Returns the raw UTF-16 code unit offset.
+pub fn CharBoundary::offset(self : CharBoundary) -> Int32 {
+  self.offset
+}
+
+///|
+/// Returns the start boundary (`0`), which is valid for every string.
+pub fn CharBoundary::zero() -> CharBoundary {
+  { offset: 0, }
+}
+
+///|
+/// Returns the end boundary (`text.length()`), which is valid for `text`.
+pub fn CharBoundary::end_of(text : StringView) -> CharBoundary {
+  { offset: text.length(), }
+}
+
+///|
+/// Validates that `offset` is within `[0, text.length()]` and not inside a
+/// UTF-16 surrogate pair.
+pub fn CharBoundary::at(text : StringView, offset : Int32) -> CharBoundary? {
+  if offset < 0 || offset > text.length() || is_mid_surrogate_at(text, offset) {
+    None
+  } else {
+    Some({ offset, })
+  }
+}
+
+///|
+/// Clamps `offset` into `[0, text.length()]` and snaps backward by 1 code unit
+/// if it lands inside a UTF-16 surrogate pair.
+pub fn CharBoundary::floor(text : StringView, offset : Int32) -> CharBoundary {
+  let len = text.length()
+  let clamped = if offset <= 0 {
+    0
+  } else if offset >= len {
+    len
+  } else if is_mid_surrogate_at(text, offset) { offset - 1 } else { offset }
+  { offset: clamped, }
+}
+
+///|
+/// Clamps `offset` into `[0, text.length()]` and snaps forward by 1 code unit
+/// if it lands inside a UTF-16 surrogate pair.
+pub fn CharBoundary::ceil(text : StringView, offset : Int32) -> CharBoundary {
+  let len = text.length()
+  let clamped = if offset <= 0 {
+    0
+  } else if offset >= len {
+    len
+  } else if is_mid_surrogate_at(text, offset) { offset + 1 } else { offset }
+  { offset: clamped, }
+}
+
+///|
+/// Safely slices `text` between two `CharBoundary` offsets, verifying bounds
+/// and surrogate safety against `text` so boundaries from another string can
+/// never produce a broken UTF-16 slice or trap.
+pub fn CharBoundary::slice(
+  text : StringView,
+  start : CharBoundary,
+  end : CharBoundary,
+) -> StringView? {
+  let s = start.offset
+  let e = end.offset
+  let len = text.length()
+  if s < 0 ||
+    s > e ||
+    e > len ||
+    is_mid_surrogate_at(text, s) ||
+    is_mid_surrogate_at(text, e) {
+    None
+  } else {
+    Some(text[s:e])
+  }
+}
+
+///|
+/// Validated UAX #29 Extended Grapheme Cluster span `[start, end)` in UTF-16
+/// code units. Prevents mid-surrogate and mid-cluster slicing bugs.
+#valtype
+#derive(Eq, Hash, Debug)
+pub struct GraphemeSpan {
+  start : Int32
+  end : Int32
+}
+
+///|
+pub fn GraphemeSpan::start(self : GraphemeSpan) -> Int32 {
+  self.start
+}
+
+///|
+pub fn GraphemeSpan::end(self : GraphemeSpan) -> Int32 {
+  self.end
+}
+
+///|
+pub fn GraphemeSpan::utf16_len(self : GraphemeSpan) -> Int32 {
+  self.end - self.start
+}
+
+///|
+pub fn GraphemeSpan::is_empty(self : GraphemeSpan) -> Bool {
+  self.start >= self.end
+}
+
+///|
+/// Safely slices `text` for this grapheme span, verifying bounds and UTF-16
+/// surrogate boundaries against `text`.
+pub fn GraphemeSpan::slice(
+  self : GraphemeSpan,
+  text : StringView,
+) -> StringView? {
+  let len = text.length()
+  if self.start < 0 ||
+    self.start > self.end ||
+    self.end > len ||
+    is_mid_surrogate_at(text, self.start) ||
+    is_mid_surrogate_at(text, self.end) {
+    None
+  } else {
+    Some(text[self.start:self.end])
+  }
+}
+
+///|
+/// Returns the extended grapheme cluster containing UTF-16 `offset` in `text`,
+/// snapping out of mid-surrogate or mid-cluster positions. Returns
+/// `None` when `text` is empty or `offset` is outside `[0, text.length())`.
+pub fn GraphemeSpan::at_offset(
+  text : StringView,
+  offset : Int32,
+) -> GraphemeSpan? {
+  let len = text.length()
+  if len == 0 || offset < 0 || offset >= len {
+    return None
+  }
+  let off = if is_mid_surrogate_at(text, offset) { offset - 1 } else { offset }
+  let start = if @segment.is_grapheme_boundary(text, off) {
+    off
+  } else {
+    match @segment.prev_grapheme_boundary(text, off) {
+      Some(p) => p
+      None => 0
+    }
+  }
+  match @segment.next_grapheme_boundary(text, start) {
+    Some(end) => Some({ start, end, })
+    None => None
+  }
+}
+
+///|
+/// Computes the terminal display width of this grapheme cluster in `text`
+/// using the ambient `AmbiguousWidth` capability.
+pub fn GraphemeSpan::display_width(
+  self : GraphemeSpan,
+  text : StringView,
+) using (ambiguous : @width.AmbiguousWidth) -> Int32 {
+  match self.slice(text) {
+    Some(cluster) => @width.grapheme_width(cluster, ambiguous~)
+    None => 0
+  }
+}
+
+///|
+/// Snaps `offset` downward to the nearest UAX #29 Extended Grapheme Cluster
+/// boundary at or before `offset`.
+pub fn grapheme_floor(text : StringView, offset : Int32) -> CharBoundary {
+  let len = text.length()
+  if offset <= 0 || len == 0 {
+    return { offset: 0, }
+  }
+  if offset >= len {
+    return { offset: len, }
+  }
+  let off = if is_mid_surrogate_at(text, offset) { offset - 1 } else { offset }
+  if @segment.is_grapheme_boundary(text, off) {
+    { offset: off, }
+  } else {
+    match @segment.prev_grapheme_boundary(text, off) {
+      Some(p) => { offset: p, }
+      None => { offset: 0, }
+    }
+  }
+}
+
+///|
+/// Snaps `offset` upward to the nearest UAX #29 Extended Grapheme Cluster
+/// boundary at or after `offset`.
+pub fn grapheme_ceil(text : StringView, offset : Int32) -> CharBoundary {
+  let len = text.length()
+  if offset <= 0 || len == 0 {
+    return { offset: 0, }
+  }
+  if offset >= len {
+    return { offset: len, }
+  }
+  if is_mid_surrogate_at(text, offset) {
+    return match @segment.next_grapheme_boundary(text, offset - 1) {
+      Some(n) => { offset: n, }
+      None => { offset: len, }
+    }
+  }
+  if @segment.is_grapheme_boundary(text, offset) {
+    { offset: offset, }
+  } else {
+    match @segment.next_grapheme_boundary(text, offset) {
+      Some(n) => { offset: n, }
+      None => { offset: len, }
+    }
+  }
+}
+
+///|
+/// Safely slices `text` around UTF-16 range `[start, end)` by snapping `start`
+/// down and `end` up to valid UAX #29 Extended Grapheme Cluster boundaries so
+/// no surrogate pair or grapheme cluster is ever split.
+pub fn slice_graphemes(
+  text : StringView,
+  start : Int32,
+  end : Int32,
+) -> StringView {
+  let s = grapheme_floor(text, start).offset
+  let e = grapheme_ceil(text, end).offset
+  if s >= e {
+    text[0:0]
+  } else {
+    text[s:e]
+  }
+}
+
+///|
+/// Validated UTF-16 segment span `[start, end)` yielded by word and sentence
+/// segmenters.
+#valtype
+#derive(Eq, Hash, Debug)
+pub struct TextSpan {
+  start : Int32
+  end : Int32
+}
+
+///|
+pub fn TextSpan::start(self : TextSpan) -> Int32 {
+  self.start
+}
+
+///|
+pub fn TextSpan::end(self : TextSpan) -> Int32 {
+  self.end
+}
+
+///|
+pub fn TextSpan::utf16_len(self : TextSpan) -> Int32 {
+  self.end - self.start
+}
+
+///|
+/// Safely slices `text` for this span, verifying bounds and UTF-16 surrogate
+/// boundaries against `text`.
+pub fn TextSpan::slice(self : TextSpan, text : StringView) -> StringView? {
+  let len = text.length()
+  if self.start < 0 ||
+    self.start > self.end ||
+    self.end > len ||
+    is_mid_surrogate_at(text, self.start) ||
+    is_mid_surrogate_at(text, self.end) {
+    None
+  } else {
+    Some(text[self.start:self.end])
+  }
+}
+
+///|
+/// Structured UAX #14 line break opportunity yielded by `LineBreakSeg`.
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct LineBreakPoint {
+  offset : Int32
+  kind : @linebreak.BreakKind
+}
+
+///|
+/// UAX #29 Extended Grapheme Cluster segmenter.
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct GraphemeSeg {}
+
+///|
+/// UAX #29 Word Boundary segmenter.
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct WordSeg {}
+
+///|
+/// UAX #29 Sentence Boundary segmenter.
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct SentenceSeg {}
+
+///|
+/// UAX #14 Line Break Opportunity segmenter parameterized by `LineBreakOptions`.
+#derive(Eq, Hash, Debug)
+pub(all) struct LineBreakSeg {
+  options : @linebreak.LineBreakOptions
+}
+
+///|
+pub fn LineBreakSeg::default() -> LineBreakSeg {
+  { options: @linebreak.LineBreakOptions::default(), }
+}
+
+///|
+pub fn LineBreakSeg::new(
+  options : @linebreak.LineBreakOptions,
+) -> LineBreakSeg {
+  { options, }
+}
+
+///|
+/// Constructs a `LineBreakSeg` from the ambient `given` `LineBreakOptions`.
+pub fn LineBreakSeg::ambient() using (
+  lb : @linebreak.LineBreakOptions,
+) -> LineBreakSeg {
+  { options: lb, }
+}
+
+///|
+/// Compile-time Match Type mapping each built-in segmenter type `S` to its
+/// corresponding UCD break-property enum.
+pub type BreakPropOf[S] = match S {
+  GraphemeSeg => @segment.GraphemeBreakProperty
+  WordSeg => @segment.WordBreakProperty
+  SentenceSeg => @segment.SentenceBreakProperty
+  LineBreakSeg => @linebreak.LineBreakClass
+  Other => CompileError["unicode/text: unsupported Segmenter for BreakPropOf: ", Other]
+}
+
+///|
+#doc(hidden)
+pub fn seg_grapheme_prop_cp(cp : Int32) -> @segment.GraphemeBreakProperty {
+  @segment.grapheme_break_property_cp(cp)
+}
+
+///|
+#doc(hidden)
+pub fn seg_word_prop_cp(cp : Int32) -> @segment.WordBreakProperty {
+  @segment.word_break_property_cp(cp)
+}
+
+///|
+#doc(hidden)
+pub fn seg_sentence_prop_cp(cp : Int32) -> @segment.SentenceBreakProperty {
+  @segment.sentence_break_property_cp(cp)
+}
+
+///|
+#doc(hidden)
+pub fn seg_linebreak_prop_cp(cp : Int32) -> @linebreak.LineBreakClass {
+  @linebreak.line_break_class_cp(cp)
+}
+
+///|
+/// Looks up the exact UCD break property for scalar `cp` under segmenter `S`,
+/// lowering directly to the concrete table lookup with zero dispatch overhead.
+#graft.monomorph
+pub fn[S] break_prop(cp : Int32) -> BreakPropOf[S] {
+  #inline match S {
+    GraphemeSeg => seg_grapheme_prop_cp(cp)
+    WordSeg => seg_word_prop_cp(cp)
+    SentenceSeg => seg_sentence_prop_cp(cp)
+    LineBreakSeg => seg_linebreak_prop_cp(cp)
+    _ =>
+      @graft.compile_error!("unicode/text::break_prop: unsupported Segmenter")
+  }
+}
+
+///|
+/// Looks up the exact UCD break property for `ch` under segmenter `S`.
+#graft.monomorph
+pub fn[S] break_prop_char(ch : Char) -> BreakPropOf[S] {
+  break_prop[S](ch.to_int())
+}
+
+///|
+/// Associated-type streaming Unicode segmentation protocol binding each
+/// segmenter to its exact `Item` payload and `Cursor` state.
+pub trait Segmenter {
+  type Item
+  type Cursor
+  fn open(self : Self, text : StringView) -> Self::Cursor
+  fn advance(self : Self, cursor : Self::Cursor) -> Self::Item?
+}
+
+///|
+pub fn GraphemeSeg::open(
+  _self : GraphemeSeg,
+  text : StringView,
+) -> @segment.GraphemeIter {
+  @segment.GraphemeIter::new(text)
+}
+
+///|
+pub fn GraphemeSeg::advance(
+  _self : GraphemeSeg,
+  cursor : @segment.GraphemeIter,
+) -> GraphemeSpan? {
+  match cursor.next() {
+    Some((start, end)) => Some({ start, end, })
+    None => None
+  }
+}
+
+///|
+pub fn WordSeg::open(_self : WordSeg, text : StringView) -> @segment.WordIter {
+  @segment.WordIter::new(text)
+}
+
+///|
+pub fn WordSeg::advance(
+  _self : WordSeg,
+  cursor : @segment.WordIter,
+) -> TextSpan? {
+  match cursor.next() {
+    Some((start, end)) => Some({ start, end, })
+    None => None
+  }
+}
+
+///|
+pub fn SentenceSeg::open(
+  _self : SentenceSeg,
+  text : StringView,
+) -> @segment.SentenceIter {
+  @segment.SentenceIter::new(text)
+}
+
+///|
+pub fn SentenceSeg::advance(
+  _self : SentenceSeg,
+  cursor : @segment.SentenceIter,
+) -> TextSpan? {
+  match cursor.next() {
+    Some((start, end)) => Some({ start, end, })
+    None => None
+  }
+}
+
+///|
+pub fn LineBreakSeg::open(
+  self : LineBreakSeg,
+  text : StringView,
+) -> @linebreak.LineBreakIter {
+  @linebreak.LineBreakIter::new(text, options=self.options)
+}
+
+///|
+pub fn LineBreakSeg::advance(
+  _self : LineBreakSeg,
+  cursor : @linebreak.LineBreakIter,
+) -> LineBreakPoint? {
+  match cursor.next() {
+    Some((offset, kind)) => Some({ offset, kind, })
+    None => None
+  }
+}
+
+///|
+pub impl Segmenter for GraphemeSeg {
+  type Item = GraphemeSpan
+  type Cursor = @segment.GraphemeIter
+  fn open(self, text) {
+    self.open(text)
+  }
+  fn advance(self, cursor) {
+    self.advance(cursor)
+  }
+}
+
+///|
+pub impl Segmenter for WordSeg {
+  type Item = TextSpan
+  type Cursor = @segment.WordIter
+  fn open(self, text) {
+    self.open(text)
+  }
+  fn advance(self, cursor) {
+    self.advance(cursor)
+  }
+}
+
+///|
+pub impl Segmenter for SentenceSeg {
+  type Item = TextSpan
+  type Cursor = @segment.SentenceIter
+  fn open(self, text) {
+    self.open(text)
+  }
+  fn advance(self, cursor) {
+    self.advance(cursor)
+  }
+}
+
+///|
+pub impl Segmenter for LineBreakSeg {
+  type Item = LineBreakPoint
+  type Cursor = @linebreak.LineBreakIter
+  fn open(self, text) {
+    self.open(text)
+  }
+  fn advance(self, cursor) {
+    self.advance(cursor)
+  }
+}
+
+///|
+/// Zero-allocation fold over every segment yielded by `seg` over `text`,
+/// monomorphized directly onto the concrete `Segmenter` with zero dictionary
+/// overhead.
+#graft.monomorph
+pub fn[S : Segmenter, Acc] fold_segments(
+  seg : S,
+  text : StringView,
+  init : Acc,
+  f : (Acc, S::Item) -> Acc raise?,
+) -> Acc raise? {
+  let cursor = seg.open(text)
+  let mut acc = init
+  while seg.advance(cursor) is Some(item) {
+    acc = f(acc, item)
+  }
+  acc
+}
+
+///|
+/// Zero-allocation segment counter over `text` for any `Segmenter`,
+/// monomorphized with zero dictionary overhead.
+#graft.monomorph
+pub fn[S : Segmenter] count_segments(seg : S, text : StringView) -> Int32 {
+  let cursor = seg.open(text)
+  let mut n : Int32 = 0
+  while seg.advance(cursor) is Some(_) {
+    n += 1
+  }
+  n
+}
+
+///|
+/// Collects all segments yielded by `seg` over `text` into an `Array[S::Item]`,
+/// monomorphized with zero dictionary overhead.
+#graft.monomorph
+pub fn[S : Segmenter] collect_segments(
+  seg : S,
+  text : StringView,
+) -> Array[S::Item] {
+  let cursor = seg.open(text)
+  let out : Array[S::Item] = []
+  while seg.advance(cursor) is Some(item) {
+    out.push(item)
+  }
+  out
+}
+
+///|
+/// Returns the first segment matching `pred`, short-circuiting immediately,
+/// monomorphized with zero dictionary overhead.
+#graft.monomorph
+pub fn[S : Segmenter] find_segment(
+  seg : S,
+  text : StringView,
+  pred : (S::Item) -> Bool raise?,
+) -> S::Item? raise? {
+  let cursor = seg.open(text)
+  let mut found : S::Item? = None
+  while found is None {
+    match seg.advance(cursor) {
+      Some(item) => if pred(item) { found = Some(item) }
+      None => break
+    }
+  }
+  found
+}
+
+///|
+/// Horizontal alignment for `pad_display_width`.
+#derive(Eq, Hash, Debug)
+pub(all) enum Align {
+  Left
+  Right
+  Center
+}
+
+///|
+fn truncate_prefix_raw(
+  text : StringView,
+  budget : Int32,
+  ambiguous : @width.AmbiguousWidth,
+) -> Int32 {
+  if budget <= 0 {
+    return 0
+  }
+  let it = @segment.GraphemeIter::new(text)
+  let mut used : Int32 = 0
+  let mut end_off : Int32 = 0
+  while it.next() is Some((s, e)) {
+    let w = @width.grapheme_width(text[s:e], ambiguous~)
+    if used + w > budget {
+      break
+    }
+    used += w
+    end_off = e
+  }
+  end_off
+}
+
+///|
+/// Truncates `text` so its terminal display width never exceeds `max_width`,
+/// never splitting an extended grapheme cluster or UTF-16 surrogate pair.
+///
+/// When `text` already fits within `max_width`, returns `text` unchanged with
+/// no `ellipsis`. When truncation is needed and `ellipsis` fits, appends
+/// `ellipsis` while keeping total display width `<= max_width`; if `ellipsis`
+/// itself exceeds `max_width`, truncates `ellipsis` to `max_width`.
+pub fn truncate_display_width(
+  text : StringView,
+  max_width : Int32,
+  ellipsis~ : StringView = "",
+) using (ambiguous : @width.AmbiguousWidth) -> String {
+  if max_width <= 0 {
+    return ""
+  }
+  let total = @width.str_width(text, ambiguous~)
+  if total <= max_width {
+    return text.to_owned()
+  }
+  if ellipsis.is_empty() {
+    let cut = truncate_prefix_raw(text, max_width, ambiguous)
+    return text[0:cut].to_owned()
+  }
+  let ell_w = @width.str_width(ellipsis, ambiguous~)
+  if ell_w > max_width {
+    let cut = truncate_prefix_raw(ellipsis, max_width, ambiguous)
+    return ellipsis[0:cut].to_owned()
+  }
+  let budget = max_width - ell_w
+  let cut = truncate_prefix_raw(text, budget, ambiguous)
+  let sb = StringBuilder(capacity=cut + ellipsis.length())
+  sb.write_view(text[0:cut])
+  sb.write_view(ellipsis)
+  sb.to_string()
+}
+
+///|
+/// Pads `text` to `target_width` terminal columns using `align` and `pad_char`
+/// under the ambient `AmbiguousWidth` capability. Never produces a width above
+/// `target_width` when `pad_char` is wide, and safely returns `text` unchanged
+/// if `pad_char` has zero display width or `text` is already wide enough.
+pub fn pad_display_width(
+  text : StringView,
+  target_width : Int32,
+  align~ : Align = Left,
+  pad_char~ : Char = ' ',
+) using (ambiguous : @width.AmbiguousWidth) -> String {
+  let cur = @width.str_width(text, ambiguous~)
+  if cur >= target_width {
+    return text.to_owned()
+  }
+  let pad_w = @width.char_width(pad_char, ambiguous~)
+  if pad_w <= 0 {
+    return text.to_owned()
+  }
+  let count = (target_width - cur) / pad_w
+  if count <= 0 {
+    return text.to_owned()
+  }
+  let (left_n, right_n) = match align {
+    Left => (0, count)
+    Right => (count, 0)
+    Center => {
+      let l = count / 2
+      (l, count - l)
+    }
+  }
+  let sb = StringBuilder(capacity=text.length() + count)
+  for _ in 0..<left_n {
+    sb.write_char(pad_char)
+  }
+  sb.write_view(text)
+  for _ in 0..<right_n {
+    sb.write_char(pad_char)
+  }
+  sb.to_string()
+}
+
+///|
+/// Strips trailing CR/LF/NEL/LS/PS line-terminator code units from a mandatory
+/// break segment for clean wrapped line output.
+fn trim_mandatory_eol(seg : StringView) -> StringView {
+  let mut end = seg.length()
+  while end > 0 {
+    let cu = seg.code_unit_at(end - 1).to_int()
+    if cu == 0x0A || cu == 0x0D || cu == 0x85 || cu == 0x2028 || cu == 0x2029 {
+      end -= 1
+    } else {
+      break
+    }
+  }
+  seg[0:end]
+}
+
+///|
+/// Wraps `text` into visual lines whose terminal display width never exceeds
+/// `max_width` (when a single grapheme cluster fits), combining ambient
+/// `LineBreakOptions` (UAX #14) and `AmbiguousWidth` with grapheme-safe
+/// fallback for overlong unbreakable words.
+pub fn wrap_display_lines(text : StringView, max_width : Int32) using (
+  ambiguous : @width.AmbiguousWidth,
+  lb : @linebreak.LineBreakOptions,
+) -> Array[StringView] {
+  let len = text.length()
+  if len == 0 {
+    return []
+  }
+  if max_width <= 0 {
+    return [text]
+  }
+  let breaks = @linebreak.line_breaks(text, options=lb)
+  let lines : Array[StringView] = []
+  let mut line_start : Int32 = 0
+  let mut line_end : Int32 = 0
+  let mut line_w : Int32 = 0
+  let mut prev_off : Int32 = 0
+  for item in breaks {
+    let (end_off, kind) = item
+    let seg = text[prev_off:end_off]
+    let visible = if kind == Mandatory { trim_mandatory_eol(seg) } else { seg }
+    let seg_w = @width.str_width(visible, ambiguous~)
+    if line_w > 0 && line_w + seg_w > max_width {
+      lines.push(text[line_start:line_end])
+      line_start = prev_off
+      line_end = prev_off
+      line_w = 0
+    }
+    if seg_w > max_width {
+      // Overlong unbreakable segment: wrap on grapheme cluster boundaries
+      let mut cur = prev_off
+      let limit = prev_off + visible.length()
+      while cur < limit {
+        let rem = text[cur:limit]
+        let fit = truncate_prefix_raw(rem, max_width, ambiguous)
+        let step = if fit > 0 {
+          fit
+        } else {
+          match @segment.next_grapheme_boundary(rem, 0) {
+            Some(n) => n
+            None => rem.length()
+          }
+        }
+        let next_cur = cur + step
+        if next_cur < limit || kind == Mandatory {
+          lines.push(text[cur:next_cur])
+          line_start = end_off
+          line_end = end_off
+          line_w = 0
+        } else {
+          line_start = cur
+          line_end = next_cur
+          line_w = @width.str_width(text[cur:next_cur], ambiguous~)
+        }
+        cur = next_cur
+      }
+      if kind == Mandatory && visible.is_empty() {
+        lines.push(text[prev_off:prev_off])
+        line_start = end_off
+        line_end = end_off
+        line_w = 0
+      }
+    } else if kind == Mandatory {
+      let vis_end = prev_off + visible.length()
+      lines.push(text[line_start:vis_end])
+      line_start = end_off
+      line_end = end_off
+      line_w = 0
+    } else {
+      line_end = end_off
+      line_w += seg_w
+    }
+    prev_off = end_off
+  }
+  if line_start < len {
+    lines.push(text[line_start:len])
+  }
+  lines
+}

@@ -1,0 +1,2 @@
+// Exposes Graft-only public APIs (Match Types, #graft.monomorph, NamedTuple, using/given, associated-type Segmenter).
+mbt_compat = "off"

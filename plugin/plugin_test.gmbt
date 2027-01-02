@@ -1,0 +1,441 @@
+///|
+fn make_tag_site(
+  name : String,
+  body : String,
+  delim~ : String = "$|",
+  macro_alias~ : String = "unicode",
+) -> @elab.TermSite {
+  let part : @elab.TextPart = {
+    site_id: 1,
+    part_idx: 0,
+    text: body,
+    span: @elab.Span::new(VirtualPart(site_id=1, part_idx=0), 0, body.length()),
+  }
+  Tag(
+    macro_alias~,
+    name~,
+    delim~,
+    parts=[part],
+    splices=[],
+    span=@elab.Span::empty(),
+  )
+}
+
+///|
+fn make_expr_site(
+  name : String,
+  raw_body : String,
+  macro_alias~ : String = "unicode",
+) -> @elab.TermSite {
+  Expr(
+    macro_alias~,
+    name~,
+    delim="paren",
+    args=[],
+    raw_body~,
+    span=@elab.Span::new(Empty, 0, raw_body.length()),
+  )
+}
+
+///|
+fn make_tag_ide_site(
+  query : @elab.IdeQuery,
+  name : String,
+  body : String,
+  offset~ : Int = 0,
+  delim~ : String = "$|",
+) -> @elab.IdeSite {
+  let part : @elab.TextPart = {
+    site_id: 1,
+    part_idx: 0,
+    text: body,
+    span: @elab.Span::new(VirtualPart(site_id=1, part_idx=0), 0, body.length()),
+  }
+  {
+    query,
+    site_kind: "tag",
+    macro_alias: "unicode",
+    name,
+    delim,
+    parts: [part],
+    splices: [],
+    args: [],
+    raw_body: body,
+    target_decl: None,
+    cursor_part_idx: 0,
+    cursor_offset: offset,
+    expected_ty: None,
+    locals: [],
+    span: @elab.Span::empty(),
+  }
+}
+
+///|
+fn make_expr_ide_site(
+  query : @elab.IdeQuery,
+  name : String,
+  raw_body : String,
+  offset~ : Int = 0,
+) -> @elab.IdeSite {
+  {
+    query,
+    site_kind: "expr",
+    macro_alias: "unicode",
+    name,
+    delim: "paren",
+    parts: [],
+    splices: [],
+    args: [],
+    raw_body,
+    target_decl: None,
+    cursor_part_idx: -1,
+    cursor_offset: offset,
+    expected_ty: None,
+    locals: [],
+    span: @elab.Span::new(Empty, 0, raw_body.length()),
+  }
+}
+
+///|
+fn extract_quote(out : @elab.TermOut) -> (String, @elab.Ty?, String) raise {
+  guard out is Quoted(quote~, ty~, detail~, ..) else {
+    fail("expected TermOut::Quoted")
+  }
+  (quote.render_debug().trim().to_owned(), ty, detail)
+}
+
+///|
+fn capture_fail(
+  f : () -> @elab.TermOut raise @elab.ElabFail,
+) -> @elab.Diag raise {
+  try {
+    let _ = f()
+    fail("expected ElabFail::Failed")
+  } catch {
+    @elab.ElabFail::Failed(d) => d
+    _ => fail("unexpected ElabFail variant")
+  }
+}
+
+///|
+test "macro_ascii: accepts pure ASCII and rejects non-ASCII with exact code point & offset" {
+  let ctx = @elab.TermCtx::mock(pkg_name="demo/app")
+  let (code, _, _) = @plugin.macro_ascii(
+    ctx,
+    make_tag_site("ascii", "hello_123"),
+  )
+    |> extract_quote
+  assert_eq(
+    code,
+    "@text.NormStr::unsafe_from_verified_ascii(\"hello_123\")",
+  )
+
+  let bad = capture_fail(
+    () => @plugin.macro_ascii(ctx, make_tag_site("ascii", "ok_é_x")),
+  )
+  assert_true(bad.message.contains("U+00E9"))
+  assert_true(bad.message.contains("offset 3"))
+  assert_eq(bad.span.start, 3)
+  assert_eq(bad.span.end, 4)
+
+  let bad_emoji = capture_fail(
+    () => @plugin.macro_ascii(ctx, make_tag_site("ascii", "ab🌍")),
+  )
+  assert_true(bad_emoji.message.contains("U+1F30D"))
+  assert_eq(bad_emoji.span.start, 2)
+  assert_eq(bad_emoji.span.end, 4)
+}
+
+///|
+test "macro_nfc & macro_nfkc: compile-time normalization emits zero-check NormStr" {
+  let ctx = @elab.TermCtx::mock(pkg_name="demo/app")
+  let (nfc_code, _, nfc_detail) = @plugin.macro_nfc(
+    ctx,
+    make_tag_site("nfc", "cafe\u{0301}"),
+  )
+    |> extract_quote
+  assert_eq(
+    nfc_code,
+    "@text.NormStr::unsafe_from_verified_nfc(\"café\")",
+  )
+  assert_eq(nfc_detail, "nfc(rewritten)")
+
+  let (_, _, nfc_fast_detail) = @plugin.macro_nfc(
+    ctx,
+    make_tag_site("nfc", "already_ascii"),
+  )
+    |> extract_quote
+  assert_eq(nfc_fast_detail, "nfc(already normalized)")
+
+  let (nfkc_code, _, nfkc_detail) = @plugin.macro_nfkc(
+    ctx,
+    make_tag_site("nfkc", "ﬁ²Ａ"),
+  )
+    |> extract_quote
+  assert_eq(
+    nfkc_code,
+    "@text.NormStr::unsafe_from_verified_nfkc(\"fi2A\")",
+  )
+  assert_eq(nfkc_detail, "nfkc(rewritten)")
+
+  let (quoted_code, _, _) = @plugin.macro_nfc(
+    ctx,
+    make_tag_site("nfc", "e\\u{0301}", delim="$\""),
+  )
+    |> extract_quote
+  assert_eq(
+    quoted_code,
+    "@text.NormStr::unsafe_from_verified_nfc(\"é\")",
+  )
+}
+
+///|
+test "macro_safe_str: UTS #39 Trojan Source BiDi spoofing audit" {
+  let ctx = @elab.TermCtx::mock(pkg_name="demo/app")
+  let (clean_code, _, _) = @plugin.macro_safe_str(
+    ctx,
+    make_tag_site("safe_str", "Hello 世界 שלום مرحبا 🌍"),
+  )
+    |> extract_quote
+  assert_eq(clean_code, "\"Hello 世界 שלום مرحبا 🌍\"")
+
+  let bad_cps : Array[(Int, String)] = [
+    (0x202A, "U+202A"),
+    (0x202B, "U+202B"),
+    (0x202C, "U+202C"),
+    (0x202D, "U+202D"),
+    (0x202E, "U+202E"),
+    (0x2066, "U+2066"),
+    (0x2067, "U+2067"),
+    (0x2068, "U+2068"),
+    (0x2069, "U+2069"),
+    (0x200E, "U+200E"),
+    (0x200F, "U+200F"),
+    (0x061C, "U+061C"),
+  ]
+  for pair in bad_cps {
+    let (cp, hex) = pair
+    let s = "ab\{cp.unsafe_to_char()}cd"
+    let err = capture_fail(
+      () => @plugin.macro_safe_str(ctx, make_tag_site("safe_str", s)),
+    )
+    assert_true(err.message.contains(hex))
+    assert_true(err.message.contains("offset 2"))
+    assert_eq(err.span.start, 2)
+    assert_eq(err.span.end, 3)
+  }
+
+  let rlo = capture_fail(
+    () => @plugin.macro_safe_str(
+      ctx,
+      make_tag_site("safe_str", "x\u{202E}admin"),
+    ),
+  )
+  assert_true(rlo.message.contains("[unbalanced]"))
+}
+
+///|
+test "macro_char_class: folds ASCII bitmasks and eliminates dead @ucd branches" {
+  let ctx = @elab.TermCtx::mock(pkg_name="demo/app")
+  let (ident_code, _, ident_detail) = @plugin.macro_char_class(
+    ctx,
+    make_expr_site("char_class", "\"Lu | Ll | Nd | '_' | '0'..'9'\""),
+  )
+    |> extract_quote
+  assert_true(ident_detail.contains("0x03ff000000000000UL"))
+  assert_true(ident_detail.contains("0x07fffffe87fffffeUL"))
+  assert_true(
+    ident_code.contains(
+      "match @ucd.general_category_cp(cp) { Lu | Ll | Nd => true; _ => false }",
+    ),
+  )
+
+  let (hex_code, _, _) = @plugin.macro_char_class(
+    ctx,
+    make_expr_site("char_class", "\"'0'..'9' | 'a'..'f' | 'A'..'F'\""),
+  )
+    |> extract_quote
+  assert_true(!hex_code.contains("ucd"))
+
+  let bad = capture_fail(
+    () => @plugin.macro_char_class(
+      ctx,
+      make_expr_site("char_class", "\"Lu | BogusProp\""),
+    ),
+  )
+  assert_true(bad.message.contains("BogusProp"))
+}
+
+///|
+test "macro_width_const: folds display width to Int32 constant" {
+  let ctx = @elab.TermCtx::mock(pkg_name="demo/app")
+  let (c1, ty1, _) = @plugin.macro_width_const(
+    ctx,
+    make_expr_site("width_const", "\"你好A\""),
+  )
+    |> extract_quote
+  assert_eq(c1, "5")
+  assert_eq(ty1, Some(Prim(Int)))
+
+  let (c2, _, _) = @plugin.macro_width_const(
+    ctx,
+    make_expr_site("width_const", "\"±\", ambiguous=\"wide\""),
+  )
+    |> extract_quote
+  assert_eq(c2, "2")
+
+  let (c3, _, _) = @plugin.macro_width_const(
+    ctx,
+    make_expr_site("width_const", "\"👨‍👩‍👧‍👦🇯🇵\""),
+  )
+    |> extract_quote
+  assert_eq(c3, "4")
+}
+
+///|
+test "ide_elab: hover, completions, semantic tokens, and live diagnostics" {
+  let ide_ctx = @elab.IdeCtx::mock(pkg_name="demo/app")
+
+  let nfc_hover = @plugin.ide_nfc(
+    ide_ctx,
+    make_tag_ide_site(Hover, "nfc", "e\u{0301}", offset=1),
+  )
+  assert_eq(nfc_hover.hovers.length(), 1)
+  assert_true(nfc_hover.hovers[0].markdown.contains("U+0301"))
+  assert_true(nfc_hover.hovers[0].markdown.contains("ccc=230"))
+  assert_true(
+    nfc_hover.hovers[0].markdown.contains("will rewrite at compile time"),
+  )
+
+  let safe_hover = @plugin.ide_safe_str(
+    ide_ctx,
+    make_tag_ide_site(Hover, "safe_str", "a\u{202E}b", offset=1),
+  )
+  assert_eq(safe_hover.hovers.length(), 1)
+  assert_true(safe_hover.hovers[0].markdown.contains("U+202E"))
+  assert_true(safe_hover.hovers[0].markdown.contains("UNSAFE"))
+  assert_eq(safe_hover.diagnostics.length(), 1)
+
+  let cc_comp = @plugin.ide_char_class(
+    ide_ctx,
+    make_expr_ide_site(
+      Complete(trigger_char=""),
+      "char_class",
+      "\"Lu | Em\"",
+      offset=8,
+    ),
+  )
+  assert_true(cc_comp.completions.length() >= 4)
+  assert_true(cc_comp.completions.any(fn(c) { c.label == "Emoji" }))
+  assert_true(
+    cc_comp.completions.any(fn(c) { c.label == "Emoji_Presentation" }),
+  )
+
+  let cc_hover = @plugin.ide_char_class(
+    ide_ctx,
+    make_expr_ide_site(Hover, "char_class", "\"Lu | Nd\"", offset=2),
+  )
+  assert_eq(cc_hover.hovers.length(), 1)
+  assert_true(cc_hover.hovers[0].markdown.contains("ASCII `0..63` bitmask"))
+
+  let w_hover = @plugin.ide_width_const(
+    ide_ctx,
+    make_expr_ide_site(Hover, "width_const", "\"±A\"", offset=2),
+  )
+  assert_eq(w_hover.hovers.length(), 1)
+  assert_true(w_hover.hovers[0].markdown.contains("**2** columns"))
+  assert_true(w_hover.hovers[0].markdown.contains("**3** columns"))
+
+  let esc_raw = "\"e\\u{0301}\""
+  let hovers : Array[@elab.HoverTip] = []
+  let term_ctx = @elab.TermCtx::mock(pkg_name="demo/app", hovers~)
+  let (w_esc_code, _, _) = @plugin.macro_width_const(
+    term_ctx,
+    make_expr_site("width_const", esc_raw),
+  )
+    |> extract_quote
+  assert_eq(w_esc_code, "1")
+  assert_eq(hovers.length(), 1)
+  assert_eq(hovers[0].span.start, 1)
+  assert_eq(hovers[0].span.end, 10)
+
+  let w_esc_ide = @plugin.ide_width_const(
+    ide_ctx,
+    make_expr_ide_site(Hover, "width_const", esc_raw, offset=2),
+  )
+  assert_eq(w_esc_ide.hovers[0].span.start, 1)
+  assert_eq(w_esc_ide.hovers[0].span.end, 10)
+}
+
+///|
+test "security regression: quoted-tag escapes (\\b, \\\") and strict malformed-escape rejection" {
+  let ctx = @elab.TermCtx::mock(pkg_name="demo/app")
+  let (ascii_esc_code, _, _) = @plugin.macro_ascii(
+    ctx,
+    make_tag_site("ascii", "a\\b\\\"c", delim="$\""),
+  )
+    |> extract_quote
+  assert_eq(
+    ascii_esc_code,
+    "@text.NormStr::unsafe_from_verified_ascii(\"a\\x08\\\"c\")",
+  )
+
+  let spoof_bs = capture_fail(
+    () => @plugin.macro_safe_str(
+      ctx,
+      make_tag_site("safe_str", "\\u{202E}\\b", delim="$\""),
+    ),
+  )
+  assert_true(spoof_bs.message.contains("U+202E"))
+
+  let ascii_non_bs = capture_fail(
+    () => @plugin.macro_ascii(
+      ctx,
+      make_tag_site("ascii", "\\u{00E9}\\b", delim="$\""),
+    ),
+  )
+  assert_true(ascii_non_bs.message.contains("U+00E9"))
+
+  let spoof_malformed = capture_fail(
+    () => @plugin.macro_safe_str(
+      ctx,
+      make_tag_site("safe_str", "\\u{202E}\\q", delim="$\""),
+    ),
+  )
+  assert_true(spoof_malformed.message.contains("invalid escape sequence"))
+
+  let ascii_malformed = capture_fail(
+    () => @plugin.macro_ascii(ctx, make_tag_site("ascii", "ok\\q", delim="\"")),
+  )
+  assert_true(ascii_malformed.message.contains("invalid escape sequence"))
+}
+
+///|
+test "macro alias formatting and char_class pkg prefix normalization" {
+  let ctx = @elab.TermCtx::mock(pkg_name="demo/app")
+  let bad = capture_fail(
+    () => @plugin.macro_ascii(
+      ctx,
+      make_tag_site("ascii", "bad_é", macro_alias="uni"),
+    ),
+  )
+  assert_true(bad.message.contains("@uni.ascii"))
+
+  let (cc_code, _, _) = @plugin.macro_char_class(
+    ctx,
+    make_expr_site("char_class", "\"Lu\", pkg=\"@my_ucd\""),
+  )
+    |> extract_quote
+  assert_true(cc_code.contains("@my_ucd.general_category_cp(cp)"))
+
+  let ide_ctx = @elab.IdeCtx::mock(pkg_name="demo/app")
+  let width_toks = @plugin.ide_width_const(
+    ide_ctx,
+    make_expr_ide_site(SemanticTokens, "width_const", "\"你好\"", offset=0),
+  )
+  assert_eq(width_toks.semantic_tokens.length(), 2)
+  assert_eq(width_toks.semantic_tokens[0].span.start, 1)
+  assert_eq(width_toks.semantic_tokens[0].span.end, 2)
+  assert_eq(width_toks.semantic_tokens[1].span.start, 2)
+  assert_eq(width_toks.semantic_tokens[1].span.end, 3)
+}

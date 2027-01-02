@@ -1,0 +1,59 @@
+// Generated file, DON'T EDIT IT
+package "graft-contrib/unicode/bidi"
+
+import {
+  "graft-contrib/unicode/ucd",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn is_pure_ltr_str(StringView) -> Bool
+
+pub fn mirror_if_rtl(Char, Int32) -> Char
+
+pub fn resolve_paragraph(StringView, base_dir? : BaseDirection) -> ParagraphBidi
+
+pub fn resolve_paragraph_classes(ArrayView[@ucd.BidiClass], base_dir? : BaseDirection, cps? : ArrayView[Int32]) -> ParagraphBidi
+
+pub fn resolve_paragraph_cps(ArrayView[Int32], base_dir? : BaseDirection) -> ParagraphBidi
+
+// Errors
+
+// Types and methods
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum BaseDirection {
+  Auto
+  Ltr
+  Rtl
+}
+
+#derive(Eq, Hash, @debug.Debug)
+type OverrideStatus
+
+pub struct ParagraphBidi {
+  base_level : Int32
+  is_pure_ltr : Bool
+  levels : Array[Int32]
+  // private fields
+}
+pub fn ParagraphBidi::level_at(Self, Int32) -> Int32
+pub fn ParagraphBidi::line_levels(Self, Int32, Int32) -> Array[Int32]
+pub fn ParagraphBidi::reorder_line(Self, Int32, Int32, omit_x9? : Bool) -> Array[Int32]
+pub fn ParagraphBidi::resolved_class_at(Self, Int32) -> @ucd.BidiClass
+pub fn ParagraphBidi::visual_runs(Self, Int32, Int32) -> Array[VisualRun]
+pub fn ParagraphBidi::visual_runs_utf16(Self, Int32, Int32) -> Array[VisualRun]
+
+#derive(Eq, Hash, @debug.Debug)
+type StatusEntry
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct VisualRun {
+  start : Int32
+  end : Int32
+  level : Int32
+}
+pub fn VisualRun::is_rtl(Self) -> Bool
+
+// Type aliases
+
+// Traits

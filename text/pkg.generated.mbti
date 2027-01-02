@@ -1,0 +1,193 @@
+// Generated file, DON'T EDIT IT
+package "graft-contrib/unicode/text"
+
+import {
+  "graft-contrib/unicode/bidi",
+  "graft-contrib/unicode/case",
+  "graft-contrib/unicode/linebreak",
+  "graft-contrib/unicode/segment",
+  "graft-contrib/unicode/width",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn ambient_line_break_iter(StringView, @linebreak.LineBreakOptions) -> @linebreak.LineBreakIter
+
+pub fn ambient_line_breaks(StringView, @linebreak.LineBreakOptions) -> Array[LineBreakPoint]
+
+pub fn analyze_paragraph(StringView, @case.CaseLocale, @width.AmbiguousWidth, @linebreak.LineBreakOptions, @bidi.BaseDirection) -> (Int32, Int32, Bool, Int32, Int32, String)
+
+pub fn casefold(StringView, @case.CaseLocale) -> String
+
+pub fn caseless_equal(StringView, StringView, @case.CaseLocale) -> Bool
+
+pub fn char_display_width(Char, @width.AmbiguousWidth) -> Int32
+
+pub fn default_typography() -> (@case.CaseLocale, @width.AmbiguousWidth, @linebreak.LineBreakOptions, @bidi.BaseDirection)
+
+pub fn display_width(StringView, @width.AmbiguousWidth) -> Int32
+
+pub fn grapheme_ceil(StringView, Int32) -> CharBoundary
+
+pub fn grapheme_display_width(StringView, @width.AmbiguousWidth) -> Int32
+
+pub fn grapheme_floor(StringView, Int32) -> CharBoundary
+
+pub fn lowercase(StringView, @case.CaseLocale) -> String
+
+pub fn pad_display_width(StringView, Int32, align? : Align, pad_char? : Char, @width.AmbiguousWidth) -> String
+
+pub fn resolve_bidi(StringView, @bidi.BaseDirection) -> @bidi.ParagraphBidi
+
+pub fn slice_graphemes(StringView, Int32, Int32) -> StringView
+
+pub fn titlecase(StringView, @case.CaseLocale) -> String
+
+pub fn truncate_display_width(StringView, Int32, ellipsis? : StringView, @width.AmbiguousWidth) -> String
+
+pub fn uppercase(StringView, @case.CaseLocale) -> String
+
+pub fn visual_runs_utf16(StringView, @bidi.BaseDirection) -> Array[@bidi.VisualRun]
+
+pub fn wrap_display_lines(StringView, Int32, @width.AmbiguousWidth, @linebreak.LineBreakOptions) -> Array[StringView]
+
+// Errors
+
+// Types and methods
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum Align {
+  Left
+  Right
+  Center
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct Ascii {
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct CaseFolded {
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct CharBoundary {
+  offset : Int32
+}
+pub fn CharBoundary::at(StringView, Int32) -> Self?
+pub fn CharBoundary::ceil(StringView, Int32) -> Self
+pub fn CharBoundary::end_of(StringView) -> Self
+pub fn CharBoundary::floor(StringView, Int32) -> Self
+pub fn CharBoundary::offset(Self) -> Int32
+pub fn CharBoundary::slice(StringView, Self, Self) -> StringView?
+pub fn CharBoundary::zero() -> Self
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct GraphemeSeg {
+}
+pub fn GraphemeSeg::advance(Self, @segment.GraphemeIter) -> GraphemeSpan?
+pub fn GraphemeSeg::open(Self, StringView) -> @segment.GraphemeIter
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct GraphemeSpan {
+  start : Int32
+  end : Int32
+}
+pub fn GraphemeSpan::at_offset(StringView, Int32) -> Self?
+pub fn GraphemeSpan::display_width(Self, StringView, @width.AmbiguousWidth) -> Int32
+pub fn GraphemeSpan::end(Self) -> Int32
+pub fn GraphemeSpan::is_empty(Self) -> Bool
+pub fn GraphemeSpan::slice(Self, StringView) -> StringView?
+pub fn GraphemeSpan::start(Self) -> Int32
+pub fn GraphemeSpan::utf16_len(Self) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct LineBreakPoint {
+  offset : Int32
+  kind : @linebreak.BreakKind
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct LineBreakSeg {
+  options : @linebreak.LineBreakOptions
+}
+pub fn LineBreakSeg::advance(Self, @linebreak.LineBreakIter) -> LineBreakPoint?
+pub fn LineBreakSeg::ambient(@linebreak.LineBreakOptions) -> Self
+pub fn LineBreakSeg::default() -> Self
+pub fn LineBreakSeg::new(@linebreak.LineBreakOptions) -> Self
+pub fn LineBreakSeg::open(Self, StringView) -> @linebreak.LineBreakIter
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct Nfc {
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct Nfd {
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct Nfkc {
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct Nfkd {
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct NormAsciiCaseFold {
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct NormComposeOnly {
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct NormFullPass {
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct NormIdentity {
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct NormStr[F](String)
+pub fn[F] NormStr::as_str(Self[F]) -> String
+pub fn[F] NormStr::as_view(Self[F]) -> StringView
+pub fn NormStr::from_ascii(String) -> Self[Ascii]?
+pub fn NormStr::from_ascii_view(StringView) -> Self[Ascii]?
+pub fn[F] NormStr::is_empty(Self[F]) -> Bool
+pub fn[F] NormStr::length(Self[F]) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct NormZeroCostUpcast {
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct SentenceSeg {
+}
+pub fn SentenceSeg::advance(Self, @segment.SentenceIter) -> TextSpan?
+pub fn SentenceSeg::open(Self, StringView) -> @segment.SentenceIter
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct StreamSafe {
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct TextSpan {
+  start : Int32
+  end : Int32
+}
+pub fn TextSpan::end(Self) -> Int32
+pub fn TextSpan::slice(Self, StringView) -> StringView?
+pub fn TextSpan::start(Self) -> Int32
+pub fn TextSpan::utf16_len(Self) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct WordSeg {
+}
+pub fn WordSeg::advance(Self, @segment.WordIter) -> TextSpan?
+pub fn WordSeg::open(Self, StringView) -> @segment.WordIter
+
+// Type aliases
+pub type TypographyCtx = (@case.CaseLocale, @width.AmbiguousWidth, @linebreak.LineBreakOptions, @bidi.BaseDirection)
+
+// Traits

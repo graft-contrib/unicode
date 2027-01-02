@@ -1,0 +1,114 @@
+// Generated file, DON'T EDIT IT
+package "graft-contrib/unicode/linebreak"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn line_break_class_cp(Int32) -> LineBreakClass
+
+pub fn line_breaks(StringView, options? : LineBreakOptions) -> Array[(Int32, BreakKind)]
+
+pub fn line_breaks_cps(ArrayView[Int32], options? : LineBreakOptions) -> Array[BreakKind]
+
+pub fn line_breaks_with_sa_breaker(StringView, options? : LineBreakOptions, (ArrayView[Int32], Int32, Int32) -> Array[Int32]) -> Array[(Int32, BreakKind)]
+
+// Errors
+
+// Types and methods
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum BreakKind {
+  None
+  Allowed
+  Mandatory
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum LineBreakClass {
+  XX
+  AI
+  AK
+  AL
+  AP
+  AS
+  B2
+  BA
+  BB
+  BK
+  CB
+  CJ
+  CL
+  CM
+  CP
+  CR
+  EB
+  EM
+  EX
+  GL
+  H2
+  H3
+  HH
+  HL
+  HY
+  ID
+  IN
+  IS
+  JL
+  JT
+  JV
+  LF
+  NL
+  NS
+  NU
+  OP
+  PO
+  PR
+  QU
+  RI
+  SA
+  SG
+  SP
+  SY
+  VF
+  VI
+  WJ
+  ZW
+  ZWJ
+}
+pub fn LineBreakClass::from_code(Int32) -> Self
+pub fn LineBreakClass::to_code(Self) -> Int32
+
+type LineBreakIter
+pub fn LineBreakIter::iter(Self) -> Iter[(Int32, BreakKind)]
+pub fn LineBreakIter::new(StringView, options? : LineBreakOptions) -> Self
+pub fn LineBreakIter::next(Self) -> (Int32, BreakKind)?
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct LineBreakOptions {
+  resolve_cj_as_ns : Bool
+  strictness : LineBreakStrictness
+  word_break : WordBreak
+}
+pub fn LineBreakOptions::default() -> Self
+pub fn LineBreakOptions::new(resolve_cj_as_ns? : Bool, strictness? : LineBreakStrictness, word_break? : WordBreak) -> Self
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum LineBreakStrictness {
+  Auto
+  Loose
+  Normal
+  Strict
+  Anywhere
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum WordBreak {
+  Normal
+  BreakAll
+  KeepAll
+}
+
+// Type aliases
+
+// Traits

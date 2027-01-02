@@ -1,0 +1,418 @@
+///|
+/// Built-in Graft compiler intrinsic for prepending a labeled field onto a
+/// `NamedTuple`, keeping `unicode/text` at zero external dependencies.
+#graft.monomorph
+#graft.intrinsic("cons_named")
+fn[K : Label, V, Rest : NamedTuple] cons_named(value : V, rest : Rest) -> #(
+  K : V,
+  ..Rest
+) = "%graft.cons_named"
+
+///|
+/// Type-level boolean disjunction used to prune unnecessary passes in
+/// `profile_text`.
+pub type BoolOr[A, B] = match (A, B) {
+  (true, _) => true
+  (_, true) => true
+  (false, false) => false
+  (_, _) => CompileError["unicode/text: BoolOr expects compile-time Bool flags"]
+}
+
+///|
+/// Maps a profile metric label to its exact result value type.
+/// Rejects unknown metric labels at compile time with a crisp `CompileError`.
+pub type MetricValueType[K : Label] = match K {
+  "width" => Int32
+  "graphemes" => Int32
+  "scalars" => Int32
+  "is_ascii" => Bool
+  "is_pure_ltr" => Bool
+  "is_nfc" => Bool
+  "is_nfd" => Bool
+  "is_nfkc" => Bool
+  "is_nfkd" => Bool
+  "has_math" => Bool
+  "is_trojan_safe" => Bool
+  Other => CompileError["unicode/text: unknown profile metric label ", Other]
+}
+
+///|
+/// Validates metric label `K` even when disabled (`false`) so typos like
+/// `#(widht : false)` are still rejected at compile time.
+type AssertValidMetric[K : Label, Rest] = match K {
+  "width" => Rest
+  "graphemes" => Rest
+  "scalars" => Rest
+  "is_ascii" => Rest
+  "is_pure_ltr" => Rest
+  "is_nfc" => Rest
+  "is_nfd" => Rest
+  "is_nfkc" => Rest
+  "is_nfkd" => Rest
+  "has_math" => Rest
+  "is_trojan_safe" => Rest
+  Other => CompileError["unicode/text: unknown profile metric label ", Other]
+}
+
+///|
+/// Evaluates to `true` iff `Spec` enables metric `Target` (`Target : true`),
+/// and `false` otherwise.
+pub type HasMetric[Spec : NamedTuple, Target : Label] = match Spec {
+  #() => false
+  #(K : true, ..Rest) => match LabelEq[K, Target] {
+    true => true
+    false => HasMetric[Rest, Target]
+  }
+  #(K : false, ..Rest) => HasMetric[Rest, Target]
+  #(
+    K : Bad,
+    .._
+  ) => CompileError["unicode/text: profile metric flag ", K, " must be `true` or `false`, got ", Bad]
+}
+
+///|
+/// Computes the exact output `NamedTuple` shape for `profile_text[Spec]`,
+/// including ONLY metrics marked `true` and validating every label and flag.
+pub type ProfileOutput[Spec : NamedTuple] = match Spec {
+  #() => #()
+  #(K : true, ..Rest) => #(K : MetricValueType[K], ..ProfileOutput[Rest])
+  #(K : false, ..Rest) => AssertValidMetric[K, ProfileOutput[Rest]]
+  #(
+    K : Bad,
+    .._
+  ) => CompileError["unicode/text: profile metric flag ", K, " must be `true` or `false`, got ", Bad]
+}
+
+///|
+type NeedsGraphemePass[Spec : NamedTuple] = BoolOr[HasMetric[Spec, "width"], HasMetric[Spec, "graphemes"]]
+
+///|
+type NeedsCanonNormScan[Spec : NamedTuple] = BoolOr[HasMetric[Spec, "is_nfc"], HasMetric[Spec, "is_nfd"]]
+
+///|
+type NeedsCompatNormScan[Spec : NamedTuple] = BoolOr[HasMetric[Spec, "is_nfkc"], HasMetric[Spec, "is_nfkd"]]
+
+///|
+type NeedsScalarBody[Spec : NamedTuple] = BoolOr[HasMetric[Spec, "scalars"], BoolOr[HasMetric[Spec, "is_ascii"], BoolOr[HasMetric[Spec, "is_pure_ltr"], BoolOr[HasMetric[Spec, "has_math"], BoolOr[HasMetric[Spec, "is_trojan_safe"], BoolOr[NeedsCanonNormScan[Spec], NeedsCompatNormScan[Spec]]]]]]]
+
+///|
+type NeedsAnyPass[Spec : NamedTuple] = BoolOr[NeedsGraphemePass[Spec], NeedsScalarBody[Spec]]
+
+///|
+/// Internal mutable accumulator struct used by monomorphized `profile_text`
+/// bodies so pruned metrics generate zero unused-variable or unnecessary-`mut`
+/// warnings in lowered `.mbt`.
+#doc(hidden)
+pub(all) struct ProfileAcc {
+  mut width : Int32
+  mut graphemes : Int32
+  mut scalars : Int32
+  mut is_ascii : Bool
+  mut is_pure_ltr : Bool
+  mut is_nfc : Bool
+  mut is_nfd : Bool
+  mut is_nfkc : Bool
+  mut is_nfkd : Bool
+  mut has_math : Bool
+  mut is_trojan_safe : Bool
+  mut has_ge_c0 : Bool
+  mut has_ge_a0 : Bool
+}
+
+///|
+#doc(hidden)
+pub fn ProfileAcc::new() -> ProfileAcc {
+  {
+    width: 0,
+    graphemes: 0,
+    scalars: 0,
+    is_ascii: true,
+    is_pure_ltr: true,
+    is_nfc: true,
+    is_nfd: true,
+    is_nfkc: true,
+    is_nfkd: true,
+    has_math: false,
+    is_trojan_safe: true,
+    has_ge_c0: false,
+    has_ge_a0: false,
+  }
+}
+
+///|
+#doc(hidden)
+pub fn profile_open_graphemes(text : StringView) -> @segment.GraphemeIter {
+  @segment.GraphemeIter::new(text)
+}
+
+///|
+#doc(hidden)
+pub fn profile_grapheme_width(
+  cluster : StringView,
+  ambiguous : @width.AmbiguousWidth,
+) -> Int32 {
+  @width.grapheme_width(cluster, ambiguous~)
+}
+
+///|
+/// Exact UAX #9 pure-LTR scalar check matching `@bidi.resolve_paragraph`'s
+/// fast-path condition (`cp < 0x0590` is always LTR; for `cp >= 0x0590`,
+/// checks whether `bidi_class_cp` is an RTL or BiDi control class).
+#doc(hidden)
+pub fn profile_is_non_ltr_cp(cp : Int32) -> Bool {
+  if cp < 0x0590 {
+    return false
+  }
+  match @ucd.bidi_class_cp(cp) {
+    R | AL | AN | RLE | LRE | RLO | LRO | PDF | LRI | RLI | FSI | PDI => true
+    _ => false
+  }
+}
+
+///|
+#doc(hidden)
+pub fn profile_is_nfc(text : StringView) -> Bool {
+  @norm.is_nfc(text)
+}
+
+///|
+#doc(hidden)
+pub fn profile_is_nfd(text : StringView) -> Bool {
+  @norm.is_nfd(text)
+}
+
+///|
+#doc(hidden)
+pub fn profile_is_nfkc(text : StringView) -> Bool {
+  @norm.is_nfkc(text)
+}
+
+///|
+#doc(hidden)
+pub fn profile_is_nfkd(text : StringView) -> Bool {
+  @norm.is_nfkd(text)
+}
+
+///|
+#doc(hidden)
+pub fn profile_is_math_cp(cp : Int32) -> Bool {
+  @ucd.is_math_cp(cp)
+}
+
+///|
+#doc(hidden)
+pub fn profile_is_bidi_control_cp(cp : Int32) -> Bool {
+  @ucd.is_bidi_control_cp(cp)
+}
+
+///|
+#graft.monomorph
+fn[Spec : NamedTuple] assemble_profile(
+  acc : ProfileAcc,
+) -> ProfileOutput[Spec] {
+  #inline match Spec {
+    #() => #()
+    #(K : true, ..Rest) => {
+      let tail : ProfileOutput[Rest] = assemble_profile[Rest](acc)
+      #inline match K {
+        "width" => cons_named["width"](acc.width, tail)
+        "graphemes" => cons_named["graphemes"](acc.graphemes, tail)
+        "scalars" => cons_named["scalars"](acc.scalars, tail)
+        "is_ascii" => cons_named["is_ascii"](acc.is_ascii, tail)
+        "is_pure_ltr" => cons_named["is_pure_ltr"](acc.is_pure_ltr, tail)
+        "is_nfc" => cons_named["is_nfc"](acc.is_nfc, tail)
+        "is_nfd" => cons_named["is_nfd"](acc.is_nfd, tail)
+        "is_nfkc" => cons_named["is_nfkc"](acc.is_nfkc, tail)
+        "is_nfkd" => cons_named["is_nfkd"](acc.is_nfkd, tail)
+        "has_math" => cons_named["has_math"](acc.has_math, tail)
+        "is_trojan_safe" =>
+          cons_named["is_trojan_safe"](acc.is_trojan_safe, tail)
+        _ => @graft.compile_error!("unicode/text: unknown profile metric label")
+      }
+    }
+    #(K : false, ..Rest) =>
+      #inline match K {
+        "width" => assemble_profile[Rest](acc)
+        "graphemes" => assemble_profile[Rest](acc)
+        "scalars" => assemble_profile[Rest](acc)
+        "is_ascii" => assemble_profile[Rest](acc)
+        "is_pure_ltr" => assemble_profile[Rest](acc)
+        "is_nfc" => assemble_profile[Rest](acc)
+        "is_nfd" => assemble_profile[Rest](acc)
+        "is_nfkc" => assemble_profile[Rest](acc)
+        "is_nfkd" => assemble_profile[Rest](acc)
+        "has_math" => assemble_profile[Rest](acc)
+        "is_trojan_safe" => assemble_profile[Rest](acc)
+        _ => @graft.compile_error!("unicode/text: unknown profile metric label")
+      }
+    _ =>
+      @graft.compile_error!(
+        "unicode/text: profile metric flags must be `true` or `false`",
+      )
+  }
+}
+
+///|
+/// Compile-time pruned single-pass multi-metric text profiler.
+///
+/// Pass a `NamedTuple` type schema of compile-time `true` / `false` flags, e.g.:
+/// ```gmbt
+/// let p = @text.profile_text[
+///   #(width : true, graphemes : true, is_pure_ltr : false, is_nfc : true),
+/// ](text)
+/// // Type of `p`: #(width : Int32, graphemes : Int32, is_nfc : Bool)
+/// ```
+///
+/// Unrequested metrics (BiDi, Normalization, Grapheme segmentation, Width, etc.)
+/// are completely dead-code pruned at compile time via `#inline match`, and
+/// the returned `NamedTuple` erases to a flat positional tuple with zero
+/// intermediate allocations.
+#graft.monomorph
+pub fn[Spec : NamedTuple] profile_text(text : StringView) using (
+  ambiguous : @width.AmbiguousWidth,
+) -> ProfileOutput[Spec] {
+  #inline match NeedsAnyPass[Spec] {
+    false => {
+      let _ = text
+      let _ = ambiguous
+      assemble_profile[Spec](ProfileAcc::new())
+    }
+    true => {
+      let acc = ProfileAcc::new()
+      #inline match NeedsGraphemePass[Spec] {
+        true => {
+          let it = profile_open_graphemes(text)
+          while it.next_slice() is Some(cluster) {
+            #inline match HasMetric[Spec, "graphemes"] {
+              true => acc.graphemes += 1
+              false => ()
+            }
+            #inline match HasMetric[Spec, "width"] {
+              true => acc.width += profile_grapheme_width(cluster, ambiguous)
+              false => ()
+            }
+            #inline match NeedsScalarBody[Spec] {
+              true =>
+                for ch in cluster {
+                  let cp = ch.to_int()
+                  #inline match HasMetric[Spec, "scalars"] {
+                    true => acc.scalars += 1
+                    false => ()
+                  }
+                  #inline match HasMetric[Spec, "is_ascii"] {
+                    true => if cp >= 0x80 { acc.is_ascii = false }
+                    false => ()
+                  }
+                  #inline match HasMetric[Spec, "is_pure_ltr"] {
+                    true =>
+                      if acc.is_pure_ltr && profile_is_non_ltr_cp(cp) {
+                        acc.is_pure_ltr = false
+                      }
+                    false => ()
+                  }
+                  #inline match HasMetric[Spec, "has_math"] {
+                    true =>
+                      if !acc.has_math && profile_is_math_cp(cp) {
+                        acc.has_math = true
+                      }
+                    false => ()
+                  }
+                  #inline match HasMetric[Spec, "is_trojan_safe"] {
+                    true =>
+                      if acc.is_trojan_safe && profile_is_bidi_control_cp(cp) {
+                        acc.is_trojan_safe = false
+                      }
+                    false => ()
+                  }
+                  #inline match NeedsCanonNormScan[Spec] {
+                    true => if cp >= 0xC0 { acc.has_ge_c0 = true }
+                    false => ()
+                  }
+                  #inline match NeedsCompatNormScan[Spec] {
+                    true => if cp >= 0xA0 { acc.has_ge_a0 = true }
+                    false => ()
+                  }
+                }
+              false => ()
+            }
+          }
+        }
+        false => {
+          let _ = ambiguous
+          for ch in text {
+            let cp = ch.to_int()
+            #inline match HasMetric[Spec, "scalars"] {
+              true => acc.scalars += 1
+              false => ()
+            }
+            #inline match HasMetric[Spec, "is_ascii"] {
+              true => if cp >= 0x80 { acc.is_ascii = false }
+              false => ()
+            }
+            #inline match HasMetric[Spec, "is_pure_ltr"] {
+              true =>
+                if acc.is_pure_ltr && profile_is_non_ltr_cp(cp) {
+                  acc.is_pure_ltr = false
+                }
+              false => ()
+            }
+            #inline match HasMetric[Spec, "has_math"] {
+              true =>
+                if !acc.has_math && profile_is_math_cp(cp) {
+                  acc.has_math = true
+                }
+              false => ()
+            }
+            #inline match HasMetric[Spec, "is_trojan_safe"] {
+              true =>
+                if acc.is_trojan_safe && profile_is_bidi_control_cp(cp) {
+                  acc.is_trojan_safe = false
+                }
+              false => ()
+            }
+            #inline match NeedsCanonNormScan[Spec] {
+              true => if cp >= 0xC0 { acc.has_ge_c0 = true }
+              false => ()
+            }
+            #inline match NeedsCompatNormScan[Spec] {
+              true => if cp >= 0xA0 { acc.has_ge_a0 = true }
+              false => ()
+            }
+          }
+        }
+      }
+      #inline match HasMetric[Spec, "is_nfc"] {
+        true => if acc.has_ge_c0 { acc.is_nfc = profile_is_nfc(text) }
+        false => ()
+      }
+      #inline match HasMetric[Spec, "is_nfd"] {
+        true => if acc.has_ge_c0 { acc.is_nfd = profile_is_nfd(text) }
+        false => ()
+      }
+      #inline match HasMetric[Spec, "is_nfkc"] {
+        true => if acc.has_ge_a0 { acc.is_nfkc = profile_is_nfkc(text) }
+        false => ()
+      }
+      #inline match HasMetric[Spec, "is_nfkd"] {
+        true => if acc.has_ge_a0 { acc.is_nfkd = profile_is_nfkd(text) }
+        false => ()
+      }
+      assemble_profile[Spec](acc)
+    }
+  }
+}
+
+///|
+#doc(hidden)
+pub fn profile_default_ambiguous() -> @width.AmbiguousWidth {
+  Narrow
+}
+
+///|
+/// Convenience wrapper around `profile_text` using default `AmbiguousWidth::Narrow`.
+#graft.monomorph
+pub fn[Spec : NamedTuple] profile_text_default(
+  text : StringView,
+) -> ProfileOutput[Spec] {
+  profile_text[Spec](text, using ambiguous = profile_default_ambiguous())
+}

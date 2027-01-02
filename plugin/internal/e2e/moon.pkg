@@ -1,0 +1,10 @@
+import {
+  "graft-contrib/unicode/norm",
+  "graft-contrib/unicode/text",
+  "graft-contrib/unicode/ucd",
+  "graft-contrib/unicode/width",
+} for "test"
+
+pkgtype(kind: "library")
+
+supported_targets = "all"

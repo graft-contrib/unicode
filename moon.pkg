@@ -1,0 +1,14 @@
+import {
+  "graft-contrib/unicode/ucd",
+  "graft-contrib/unicode/script",
+  "graft-contrib/unicode/width",
+  "graft-contrib/unicode/norm",
+  "graft-contrib/unicode/segment",
+  "graft-contrib/unicode/linebreak",
+  "graft-contrib/unicode/bidi",
+  "graft-contrib/unicode/case",
+  "graft-contrib/unicode/math",
+  "graft-contrib/unicode/ident",
+}
+
+pkgtype(kind: "library")

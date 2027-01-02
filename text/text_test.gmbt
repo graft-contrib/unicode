@@ -1,0 +1,644 @@
+///|
+/// Custom downstream `Segmenter` proving `pub(open) trait Segmenter` works for
+/// external implementations alongside the 4 built-in Unicode segmenters.
+struct AsciiLineSeg {}
+
+///|
+struct AsciiLineCursor {
+  text : StringView
+  mut pos : Int32
+}
+
+///|
+fn AsciiLineSeg::open(
+  _self : AsciiLineSeg,
+  text : StringView,
+) -> AsciiLineCursor {
+  { text, pos: 0, }
+}
+
+///|
+fn AsciiLineSeg::advance(_self : AsciiLineSeg, cursor : AsciiLineCursor) -> (
+  Int32,
+  Int32,
+)? {
+  let len = cursor.text.length()
+  if cursor.pos >= len {
+    return None
+  }
+  let start = cursor.pos
+  let mut i = start
+  while i < len && cursor.text.code_unit_at(i).to_int() != 0x0A {
+    i += 1
+  }
+  cursor.pos = if i < len { i + 1 } else { len }
+  Some((start, i))
+}
+
+///|
+impl @text.Segmenter for AsciiLineSeg {
+  type Item = (Int32, Int32)
+  type Cursor = AsciiLineCursor
+  fn open(self, text) {
+    self.open(text)
+  }
+  fn advance(self, cursor) {
+    self.advance(cursor)
+  }
+}
+
+///|
+test "NormStr: safe constructors, empty_norm, check_norm, try_as_ascii, and verified tags" {
+  // Ascii safe construction
+  let a = @text.NormStr::from_ascii("Hello, ASCII 123!")
+  assert_true(a is Some(_))
+  guard a is Some(ascii_ok) else { panic() }
+  assert_eq(ascii_ok.as_str(), "Hello, ASCII 123!")
+  assert_eq(ascii_ok.length(), 17)
+  assert_false(ascii_ok.is_empty())
+  assert_true(@text.NormStr::from_ascii("café") is None)
+  assert_true(@text.NormStr::from_ascii("你好") is None)
+  assert_true(@text.NormStr::from_ascii("👨‍👩‍👧‍👦") is None)
+  assert_true(@text.NormStr::from_ascii_view("ok" [:]) is Some(_))
+  assert_true(@text.NormStr::from_ascii_view("é" [:]) is None)
+
+  // empty_norm across all 7 form markers
+  let e_ascii : @text.NormStr[@text.Ascii] = @text.empty_norm()
+  let e_nfc : @text.NormStr[@text.Nfc] = @text.empty_norm()
+  let e_nfd : @text.NormStr[@text.Nfd] = @text.empty_norm()
+  let e_nfkc : @text.NormStr[@text.Nfkc] = @text.empty_norm()
+  let e_nfkd : @text.NormStr[@text.Nfkd] = @text.empty_norm()
+  let e_cf : @text.NormStr[@text.CaseFolded] = @text.empty_norm()
+  let e_ss : @text.NormStr[@text.StreamSafe] = @text.empty_norm()
+  assert_true(e_ascii.is_empty())
+  assert_true(e_nfc.is_empty())
+  assert_true(e_nfd.is_empty())
+  assert_true(e_nfkc.is_empty())
+  assert_true(e_nfkd.is_empty())
+  assert_true(e_cf.is_empty())
+  assert_true(e_ss.is_empty())
+
+  // normalize across all 6 normalizable forms
+  let nfc_cafe : @text.NormStr[@text.Nfc] = @text.normalize("cafe\u{0301}")
+  assert_eq(nfc_cafe.as_str(), "caf\u{00E9}")
+  let nfd_cafe : @text.NormStr[@text.Nfd] = @text.normalize("caf\u{00E9}")
+  assert_eq(nfd_cafe.as_str(), "cafe\u{0301}")
+  let nfkc_lig : @text.NormStr[@text.Nfkc] = @text.normalize("\u{FB01}\u{00B2}")
+  assert_eq(nfkc_lig.as_str(), "fi2")
+  let nfkd_lig : @text.NormStr[@text.Nfkd] = @text.normalize("\u{FB01}\u{00E9}")
+  assert_eq(nfkd_lig.as_str(), "fie\u{0301}")
+  let folded : @text.NormStr[@text.CaseFolded] = @text.normalize(
+    "Stra\u{00DF}e",
+  )
+  assert_eq(folded.as_str(), "strasse")
+
+  // StreamSafe: 35 combining marks must insert U+034F CGJ
+  let sb = StringBuilder()
+  sb.write_char('a')
+  for _ in 0..<35 {
+    sb.write_char('\u{0301}')
+  }
+  let raw_long = sb.to_string()
+  assert_true(@text.check_norm[@text.StreamSafe](raw_long) is None)
+  let ss : @text.NormStr[@text.StreamSafe] = @text.normalize(raw_long[:])
+  assert_true(ss.as_str().contains("\u{034F}"))
+  assert_true(@text.check_norm[@text.StreamSafe](ss.as_str()) is Some(_))
+
+  // check_norm accepts valid and rejects invalid forms
+  assert_true(@text.check_norm[@text.Ascii]("abc") is Some(_))
+  assert_true(@text.check_norm[@text.Ascii]("é") is None)
+  assert_true(@text.check_norm[@text.Nfc]("caf\u{00E9}") is Some(_))
+  assert_true(@text.check_norm[@text.Nfc]("cafe\u{0301}") is None)
+  assert_true(@text.check_norm[@text.Nfd]("cafe\u{0301}") is Some(_))
+  assert_true(@text.check_norm[@text.Nfd]("caf\u{00E9}") is None)
+  assert_true(@text.check_norm[@text.Nfkc]("fi") is Some(_))
+  assert_true(@text.check_norm[@text.Nfkc]("\u{FB01}") is None)
+  assert_true(@text.check_norm[@text.Nfkd]("fie\u{0301}") is Some(_))
+  assert_true(@text.check_norm[@text.Nfkd]("\u{FB01}") is None)
+  assert_true(@text.check_norm[@text.CaseFolded]("strasse") is Some(_))
+  assert_true(@text.check_norm[@text.CaseFolded]("STRASSE") is None)
+
+  // try_as_ascii
+  let ascii_typed : @text.NormStr[@text.Ascii] = ascii_ok
+  assert_true(@text.try_as_ascii[@text.Ascii](ascii_typed) is Some(_))
+  let nfc_ascii : @text.NormStr[@text.Nfc] = @text.normalize("plain")
+  assert_true(@text.try_as_ascii[@text.Nfc](nfc_ascii) is Some(_))
+  assert_true(@text.try_as_ascii[@text.Nfc](nfc_cafe) is None)
+
+  // Plugin verified constructors
+  let v_ascii = @text.NormStr::unsafe_from_verified_ascii("hello")
+  let v_nfc = @text.NormStr::unsafe_from_verified_nfc("caf\u{00E9}")
+  let v_nfkc = @text.NormStr::unsafe_from_verified_nfkc("fi")
+  assert_eq(v_ascii.as_str(), "hello")
+  assert_eq(v_nfc.as_str(), "caf\u{00E9}")
+  assert_eq(v_nfkc.as_str(), "fi")
+}
+
+///|
+test "NormStr algebra: zero-cost upcasts, compose-only fast paths, ASCII casefold, and norm_eq" {
+  guard @text.NormStr::from_ascii("Hello World") is Some(a_hi_raw) else {
+    panic()
+  }
+  guard @text.NormStr::from_ascii("hello world") is Some(a_lo_raw) else {
+    panic()
+  }
+  let a_hi : @text.NormStr[@text.Ascii] = a_hi_raw
+  let a_lo : @text.NormStr[@text.Ascii] = a_lo_raw
+
+  // Strictly zero-cost upcasts via norm_upcast
+  let u_id : @text.NormStr[@text.Ascii] = @text.norm_upcast[@text.Ascii, @text.Ascii](
+    a_hi,
+  )
+  let u_nfc : @text.NormStr[@text.Nfc] = @text.norm_upcast[@text.Ascii, @text.Nfc](
+    a_hi,
+  )
+  let u_nfd : @text.NormStr[@text.Nfd] = @text.norm_upcast[@text.Ascii, @text.Nfd](
+    a_hi,
+  )
+  let u_nfkc : @text.NormStr[@text.Nfkc] = @text.norm_upcast[@text.Ascii, @text.Nfkc](
+    a_hi,
+  )
+  let u_nfkd : @text.NormStr[@text.Nfkd] = @text.norm_upcast[@text.Ascii, @text.Nfkd](
+    a_hi,
+  )
+  let u_ss : @text.NormStr[@text.StreamSafe] = @text.norm_upcast[@text.Ascii, @text.StreamSafe](
+    a_hi,
+  )
+  assert_eq(u_id.as_str(), "Hello World")
+  assert_eq(u_nfc.as_str(), "Hello World")
+  assert_eq(u_nfd.as_str(), "Hello World")
+  assert_eq(u_nfkc.as_str(), "Hello World")
+  assert_eq(u_nfkd.as_str(), "Hello World")
+  assert_eq(u_ss.as_str(), "Hello World")
+
+  // Proven UAX #15 NFKC -> NFC and NFKD -> NFD zero-cost upcasts
+  let k_nfc : @text.NormStr[@text.Nfkc] = @text.normalize("\u{FB01}caf\u{00E9}")
+  let up_nfc : @text.NormStr[@text.Nfc] = @text.norm_upcast(k_nfc)
+  assert_eq(up_nfc.as_str(), "ficaf\u{00E9}")
+  assert_true(@norm.is_nfc(up_nfc.as_view()))
+
+  let k_nfd : @text.NormStr[@text.Nfkd] = @text.normalize("\u{FB01}caf\u{00E9}")
+  let up_nfd : @text.NormStr[@text.Nfd] = @text.norm_upcast(k_nfd)
+  assert_eq(up_nfd.as_str(), "ficafe\u{0301}")
+  assert_true(@norm.is_nfd(up_nfd.as_view()))
+
+  // Ascii -> CaseFolded fast path (must fold uppercase A-Z)
+  let cf_from_hi : @text.NormStr[@text.CaseFolded] = @text.norm_as[@text.Ascii, @text.CaseFolded](
+    a_hi,
+  )
+  let cf_from_lo : @text.NormStr[@text.CaseFolded] = @text.norm_as[@text.Ascii, @text.CaseFolded](
+    a_lo,
+  )
+  assert_eq(cf_from_hi.as_str(), "hello world")
+  assert_true(@text.norm_eq(cf_from_hi, cf_from_lo))
+
+  // Compose-only fast paths: Nfd -> Nfc, Nfkd -> Nfkc, Nfkd -> Nfc
+  let nfd_latin : @text.NormStr[@text.Nfd] = @text.normalize(
+    "cafe\u{0301} \u{1100}\u{1161}\u{11A8}",
+  )
+  let nfc_composed : @text.NormStr[@text.Nfc] = @text.norm_as(nfd_latin)
+  assert_eq(nfc_composed.as_str(), "caf\u{00E9} \u{AC01}")
+  assert_eq(nfc_composed.as_str(), @norm.nfc(nfd_latin.as_view()))
+
+  let nfkd_mix : @text.NormStr[@text.Nfkd] = @text.normalize(
+    "\u{FB01}e\u{0301} \u{1100}\u{1161}",
+  )
+  let nfkc_composed : @text.NormStr[@text.Nfkc] = @text.norm_as(nfkd_mix)
+  let nfc_from_nfkd : @text.NormStr[@text.Nfc] = @text.norm_as(nfkd_mix)
+  assert_eq(nfkc_composed.as_str(), "fi\u{00E9} \u{AC00}")
+  assert_eq(nfc_from_nfkd.as_str(), "fi\u{00E9} \u{AC00}")
+  assert_eq(nfkc_composed.as_str(), @norm.nfkc(nfkd_mix.as_view()))
+
+  // Compose-only zero-alloc no-op when already NFC_QC=Yes
+  let nfd_cjk : @text.NormStr[@text.Nfd] = @text.normalize("你好世界")
+  let nfc_cjk : @text.NormStr[@text.Nfc] = @text.norm_as(nfd_cjk)
+  assert_eq(nfc_cjk.as_str(), "你好世界")
+
+  // General transitions via norm_as
+  let nfc_fi : @text.NormStr[@text.Nfc] = @text.normalize("\u{FB01}")
+  let nfkc_fi : @text.NormStr[@text.Nfkc] = @text.norm_as(nfc_fi)
+  assert_eq(nfkc_fi.as_str(), "fi")
+  let nfd_back : @text.NormStr[@text.Nfd] = @text.norm_as(nfc_composed)
+  assert_true(@text.norm_eq(nfd_back, nfd_latin))
+
+  // Type-safe equality, ordering, and cross-form norm_eq_as
+  let nfc1 : @text.NormStr[@text.Nfc] = @text.normalize("caf\u{00E9}")
+  let nfc2 : @text.NormStr[@text.Nfc] = @text.normalize("cafe\u{0301}")
+  assert_true(@text.norm_eq(nfc1, nfc2))
+  assert_eq(@text.norm_cmp(nfc1, nfc2), 0)
+  assert_true(@text.norm_cmp[@text.Ascii, @text.Ascii](a_hi, a_lo) < 0)
+  assert_true(@text.norm_eq_as[@text.Nfc, @text.Nfkc, @text.Nfd](k_nfc, up_nfd))
+  guard @text.NormStr::from_ascii("fi") is Some(a_fi_raw) else { panic() }
+  let a_fi : @text.NormStr[@text.Ascii] = a_fi_raw
+  // Direct unannotated expressions (verifying no unresolved type variables)
+  assert_eq(
+    @text.norm_upcast[@text.Nfkc, @text.Nfc](k_nfc).as_str(),
+    "ficaf\u{00E9}",
+  )
+  assert_eq(
+    @text.norm_as[@text.Nfd, @text.Nfc](nfd_latin).as_str(),
+    "caf\u{00E9} \u{AC01}",
+  )
+  assert_eq(
+    @text.norm_as[@text.Nfkd, @text.Nfkc](nfkd_mix).as_str(),
+    "fi\u{00E9} \u{AC00}",
+  )
+  assert_eq(@text.norm_as[@text.Nfc, @text.Nfc](nfc1).as_str(), "caf\u{00E9}")
+  assert_true(
+    @text.norm_eq_as[@text.Nfkc, @text.Nfc, @text.Ascii](nfc_fi, a_fi),
+  )
+}
+
+///|
+test "NormStr concatenation: boundary-crossing combining marks, Hangul Jamo, StreamSafe, and ASCII append/prepend" {
+  // Ascii + Ascii
+  guard @text.NormStr::from_ascii("hello ") is Some(a1_raw) else { panic() }
+  guard @text.NormStr::from_ascii("world") is Some(a2_raw) else { panic() }
+  let a1 : @text.NormStr[@text.Ascii] = a1_raw
+  let a2 : @text.NormStr[@text.Ascii] = a2_raw
+  assert_eq(@text.concat_norm[@text.Ascii](a1, a2).as_str(), "hello world")
+
+  // NFC boundary-crossing combining mark: "cafe" + "\u{0301}" composes to "café"
+  let left_e : @text.NormStr[@text.Nfc] = @text.normalize("cafe")
+  let right_acute : @text.NormStr[@text.Nfc] = @text.normalize("\u{0301}")
+  let joined_cafe = @text.concat_norm(left_e, right_acute)
+  assert_eq(joined_cafe.as_str(), "caf\u{00E9}")
+  assert_true(@norm.is_nfc(joined_cafe.as_view()))
+
+  // NFC precomposed + extra combining mark across boundary ("é" + "\u{0302}" and out-of-order ccc)
+  let left_ea : @text.NormStr[@text.Nfc] = @text.normalize("a\u{0301}")
+  let right_dot : @text.NormStr[@text.Nfc] = @text.normalize("\u{0323}")
+  let joined_reord = @text.concat_norm(left_ea, right_dot)
+  assert_eq(joined_reord.as_str(), @norm.nfc("a\u{0301}\u{0323}"))
+  assert_true(@norm.is_nfc(joined_reord.as_view()))
+
+  // NFC Hangul L + V -> LV and LV + T -> LVT across boundary
+  let hangul_l : @text.NormStr[@text.Nfc] = @text.normalize("\u{1100}")
+  let hangul_v : @text.NormStr[@text.Nfc] = @text.normalize("\u{1161}")
+  let hangul_t : @text.NormStr[@text.Nfc] = @text.normalize("\u{11A8}")
+  let hangul_lv = @text.concat_norm(hangul_l, hangul_v)
+  assert_eq(hangul_lv.as_str(), "\u{AC00}")
+  let hangul_lvt = @text.concat_norm(hangul_lv, hangul_t)
+  assert_eq(hangul_lvt.as_str(), "\u{AC01}")
+  assert_true(@norm.is_nfc(hangul_lvt.as_view()))
+
+  // NFD out-of-order combining marks across boundary (ccc 230 then ccc 220)
+  let nfd_l : @text.NormStr[@text.Nfd] = @text.normalize("a\u{0301}")
+  let nfd_r : @text.NormStr[@text.Nfd] = @text.normalize("\u{0323}b")
+  let nfd_joined = @text.concat_norm(nfd_l, nfd_r)
+  assert_eq(nfd_joined.as_str(), @norm.nfd("a\u{0301}\u{0323}b"))
+  assert_true(@norm.is_nfd(nfd_joined.as_view()))
+
+  // NFKC boundary with combining marks
+  let nfkc_l : @text.NormStr[@text.Nfkc] = @text.normalize("e")
+  let nfkc_r : @text.NormStr[@text.Nfkc] = @text.normalize("\u{0301}!")
+  let nfkc_joined = @text.concat_norm(nfkc_l, nfkc_r)
+  assert_eq(nfkc_joined.as_str(), "\u{00E9}!")
+  assert_true(@norm.is_nfkc(nfkc_joined.as_view()))
+
+  // StreamSafe boundary crossing 30 non-starters (20 + 20 = 40 -> inserts CGJ)
+  let sb20 = StringBuilder()
+  for _ in 0..<20 {
+    sb20.write_char('\u{0301}')
+  }
+  let marks20 = sb20.to_string()
+  let ss_l : @text.NormStr[@text.StreamSafe] = @text.normalize(
+    ("a" + marks20)[:],
+  )
+  let ss_r : @text.NormStr[@text.StreamSafe] = @text.normalize(marks20[:])
+  let ss_joined = @text.concat_norm(ss_l, ss_r)
+  assert_true(ss_joined.as_str().contains("\u{034F}"))
+  assert_eq(@norm.stream_safe(ss_joined.as_view()), ss_joined.as_str())
+
+  // append_ascii (O(1) for NFC/NFD/etc., folds for CaseFolded)
+  guard @text.NormStr::from_ascii(" LATTE") is Some(latte) else { panic() }
+  let cafe_latte = @text.append_ascii(joined_cafe, latte)
+  assert_eq(cafe_latte.as_str(), "caf\u{00E9} LATTE")
+  assert_true(@norm.is_nfc(cafe_latte.as_view()))
+  let cf_base : @text.NormStr[@text.CaseFolded] = @text.normalize(
+    "Stra\u{00DF}e",
+  )
+  let cf_appended = @text.append_ascii(cf_base, latte)
+  assert_eq(cf_appended.as_str(), "strasse latte")
+
+  // prepend_ascii must remain sound on "e" + "\u{0301}"
+  guard @text.NormStr::from_ascii("e") is Some(ascii_e) else { panic() }
+  let prep = @text.prepend_ascii(ascii_e, right_acute)
+  assert_eq(prep.as_str(), "\u{00E9}")
+  assert_true(@norm.is_nfc(prep.as_view()))
+}
+
+///|
+test "Segmenter: BreakPropOf, associated types, custom segmenter, and safe CharBoundary / GraphemeSpan" {
+  // BreakPropOf + break_prop monomorphization across all 4 segmenters
+  let gp : @text.BreakPropOf[@text.GraphemeSeg] = @text.break_prop_char[@text.GraphemeSeg](
+    '\u{200D}',
+  )
+  assert_eq(gp, @segment.GraphemeBreakProperty::ZWJ)
+  let wp : @text.BreakPropOf[@text.WordSeg] = @text.break_prop_char[@text.WordSeg](
+    'A',
+  )
+  assert_eq(wp, @segment.WordBreakProperty::ALetter)
+  let sp : @text.BreakPropOf[@text.SentenceSeg] = @text.break_prop_char[@text.SentenceSeg](
+    '.',
+  )
+  assert_eq(sp, @segment.SentenceBreakProperty::ATerm)
+  let lp : @text.BreakPropOf[@text.LineBreakSeg] = @text.break_prop_char[@text.LineBreakSeg](
+    '\n',
+  )
+  assert_eq(lp, @linebreak.LineBreakClass::LF)
+
+  // Associated-type Segmenter pipelines (Grapheme, Word, Sentence, LineBreak)
+  let sample = "Hi cafe\u{0301} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466} \u{1F1FA}\u{1F1F8}!"
+  let g_count = @text.count_segments(@text.GraphemeSeg::{ }, sample[:])
+  // H, i, ' ', c, a, f, e+acute, ' ', family-ZWJ, ' ', US-flag, ! => 12 clusters
+  assert_eq(g_count, 12)
+  let g_spans = @text.collect_segments(@text.GraphemeSeg::{ }, sample[:])
+  assert_eq(g_spans.length(), 12)
+  let total_u16 = @text.fold_segments(
+    @text.GraphemeSeg::{ },
+    sample[:],
+    0,
+    fn(acc, span) { acc + span.utf16_len() },
+  )
+  assert_eq(total_u16, sample.length())
+
+  // Word & sentence counts
+  assert_true(
+    @text.count_segments(@text.WordSeg::{ }, "Hello, world! 42" [:]) >= 5,
+  )
+  assert_eq(
+    @text.count_segments(
+      @text.SentenceSeg::{ },
+      "First sentence. Second one!" [:],
+    ),
+    2,
+  )
+
+  // LineBreakSeg with mandatory break find_segment
+  let lb_hit = @text.find_segment[@text.LineBreakSeg](
+    @text.LineBreakSeg::default(),
+    "hello\nworld" [:],
+    fn(pt : @text.LineBreakPoint) {
+      pt.kind == @linebreak.BreakKind::Mandatory
+    },
+  )
+  assert_true(lb_hit is Some(_))
+  guard lb_hit is Some(pt) else { panic() }
+  assert_eq(pt.offset, 6)
+
+  // Custom external Segmenter impl works with monomorphized pipelines
+  assert_eq(@text.count_segments(AsciiLineSeg::{ }, "a\nb\nc" [:]), 3)
+
+  // Safe CharBoundary & GraphemeSpan around surrogate pairs and ZWJ clusters
+  let emoji_str = "\u{1F600}a" // 😀 (2 UTF-16 units) + 'a' (1 unit)
+  assert_true(@text.CharBoundary::at(emoji_str[:], 0) is Some(_))
+  assert_true(
+    @text.CharBoundary::at(emoji_str[:], 1) is None,
+  ) // mid-surrogate rejected
+  assert_true(@text.CharBoundary::at(emoji_str[:], 2) is Some(_))
+  assert_eq(@text.CharBoundary::floor(emoji_str[:], 1).offset(), 0)
+  assert_eq(@text.CharBoundary::ceil(emoji_str[:], 1).offset(), 2)
+  let b0 = @text.CharBoundary::zero()
+  let b2 = @text.CharBoundary::ceil(emoji_str[:], 1)
+  assert_eq(
+    @text.CharBoundary::slice(emoji_str[:], b0, b2),
+    Some("\u{1F600}" [:]),
+  )
+
+  // Cross-string safety: boundary offset 1 from "abc" must fail on "😀a" (mid-surrogate)
+  guard @text.CharBoundary::at("abc" [:], 1) is Some(foreign_b1) else {
+    panic()
+  }
+  assert_true(@text.CharBoundary::slice(emoji_str[:], b0, foreign_b1) is None)
+
+  // Mid-surrogate grapheme_ceil / grapheme_floor / slice_graphemes regression checks
+  assert_eq(@text.grapheme_floor(emoji_str[:], 1).offset(), 0)
+  assert_eq(@text.grapheme_ceil(emoji_str[:], 1).offset(), 2)
+  assert_eq(@text.slice_graphemes(emoji_str[:], 0, 1), "\u{1F600}" [:])
+  let mid_emoji = "a\u{1F600}b"
+  assert_eq(@text.grapheme_floor(mid_emoji[:], 2).offset(), 1)
+  assert_eq(@text.grapheme_ceil(mid_emoji[:], 2).offset(), 3)
+  assert_eq(@text.slice_graphemes(mid_emoji[:], 2, 2), "\u{1F600}" [:])
+
+  // ZWJ family span snapping (11 UTF-16 code units, 1 cluster)
+  let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"
+  guard @text.GraphemeSpan::at_offset(family[:], 4) is Some(fam_span) else {
+    panic()
+  }
+  assert_eq(fam_span.start(), 0)
+  assert_eq(fam_span.end(), family.length())
+  assert_eq(fam_span.slice(family[:]), Some(family[:]))
+  assert_eq(@text.slice_graphemes(family[:], 1, 5), family[:])
+  assert_eq(@text.grapheme_floor(family[:], 1).offset(), 0)
+  assert_eq(@text.grapheme_ceil(family[:], 1).offset(), family.length())
+  assert_eq(@text.grapheme_floor(family[:], 5).offset(), 0)
+  assert_eq(@text.grapheme_ceil(family[:], 5).offset(), family.length())
+}
+
+///|
+test "display width pipelines: truncate_display_width, pad_display_width, wrap_display_lines" {
+  given ambiguous : @width.AmbiguousWidth = Narrow
+  given lb : @linebreak.LineBreakOptions = @linebreak.LineBreakOptions::default()
+
+  // Truncation never splits CJK, combining marks, flags, or ZWJ emoji
+  assert_eq(@text.truncate_display_width("你好世界" [:], 4), "你好")
+  assert_eq(@text.truncate_display_width("你好世界" [:], 3), "你")
+  assert_eq(@text.truncate_display_width("你好世界" [:], 1), "")
+  assert_eq(
+    @text.truncate_display_width("你好世界" [:], 5, ellipsis="…" [:]),
+    "你好…",
+  )
+  assert_eq(@text.truncate_display_width("你好" [:], 4, ellipsis="..." [:]), "你好")
+  assert_eq(
+    @text.truncate_display_width("abcdef" [:], 2, ellipsis="....." [:]),
+    "..",
+  )
+  assert_eq(
+    @text.truncate_display_width("abcdef" [:], 0, ellipsis="..." [:]),
+    "",
+  )
+
+  let zwj = "a\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}b"
+  assert_eq(@text.truncate_display_width(zwj[:], 2), "a")
+  assert_eq(
+    @text.truncate_display_width(zwj[:], 3),
+    "a\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}",
+  )
+  assert_eq(@text.truncate_display_width("e\u{0301}x" [:], 1), "e\u{0301}")
+  assert_eq(@text.truncate_display_width("\u{1F1FA}\u{1F1F8}x" [:], 1), "")
+  assert_eq(
+    @text.truncate_display_width("\u{1F1FA}\u{1F1F8}x" [:], 2),
+    "\u{1F1FA}\u{1F1F8}",
+  )
+
+  // Padding: Left / Right / Center / CJK / zero-width pad guard
+  assert_eq(@text.pad_display_width("hi" [:], 5, align=Left), "hi   ")
+  assert_eq(@text.pad_display_width("hi" [:], 5, align=Right), "   hi")
+  assert_eq(@text.pad_display_width("hi" [:], 5, align=Center), " hi  ")
+  assert_eq(@text.pad_display_width("你" [:], 4, align=Right), "  你")
+  assert_eq(@text.pad_display_width("hi" [:], 5, pad_char='\u{0301}'), "hi")
+
+  // Wrapping with mandatory newlines, empty lines, and overlong ZWJ Emoji
+  let lines = @text.wrap_display_lines("hello world\n你好世界" [:], 6)
+  assert_eq(lines.length(), 4)
+  assert_eq(lines[0], "hello " [:])
+  assert_eq(lines[1], "world" [:])
+  assert_eq(lines[2], "你好世" [:])
+  assert_eq(lines[3], "界" [:])
+  assert_eq(@text.wrap_display_lines("" [:], 6), [])
+  assert_eq(@text.wrap_display_lines("\n\n" [:], 6), ["" [:], "" [:]])
+  assert_eq(@text.wrap_display_lines("a\n" [:], 6), ["a" [:]])
+  let fam2 = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"
+  let fam_lines = @text.wrap_display_lines(fam2[:], 2)
+  assert_eq(fam_lines.length(), 2)
+  assert_eq(
+    fam_lines[0],
+    "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}" [:],
+  )
+  // Even with max_width=1 (smaller than a single width-2 emoji), never splits a cluster
+  let fam_narrow = @text.wrap_display_lines(fam2[:], 1)
+  assert_eq(fam_narrow.length(), 2)
+  assert_eq(
+    fam_narrow[0],
+    "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}" [:],
+  )
+}
+
+///|
+test "profile_text: compile-time pruned single-pass multi-metric NamedTuple profiler" {
+  given ambiguous : @width.AmbiguousWidth = Narrow
+
+  // Selective schema: only width, graphemes, is_nfc computed; is_pure_ltr pruned at compile time
+  let p1 = @text.profile_text[#(
+    width : true,
+    graphemes : true,
+    is_pure_ltr : false,
+    is_nfc : true,
+  )](
+    "cafe\u{0301} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}" [:],
+  )
+  let #(is_nfc~, width~, graphemes~) = p1
+  assert_eq(graphemes, 6) // c, a, f, e+acute, ' ', family
+  assert_eq(width, 7) // 1+1+1+1+1+2
+  assert_false(is_nfc)
+
+  // Scalar-only schema (grapheme & width machinery pruned)
+  let p2 = @text.profile_text[#(
+    scalars : true,
+    is_ascii : true,
+    is_pure_ltr : true,
+    is_nfd : true,
+  )]("cafe\u{0301}" [:])
+  assert_eq(p2.scalars, 5)
+  assert_false(p2.is_ascii)
+  assert_true(p2.is_pure_ltr)
+  assert_true(p2.is_nfd)
+
+  // RTL Hebrew / Arabic and BiDi control detection
+  let p_he = @text.profile_text_default[#(is_pure_ltr : true, is_ascii : true)](
+    "hello \u{05E9}\u{05DC}\u{05D5}\u{05DD}" [:],
+  )
+  assert_false(p_he.is_pure_ltr)
+  assert_false(p_he.is_ascii)
+  let p_ctrl = @text.profile_text_default[#(is_pure_ltr : true)](
+    "a\u{202E}b" [:],
+  )
+  assert_false(p_ctrl.is_pure_ltr)
+  let p_cjk = @text.profile_text_default[#(
+    is_pure_ltr : true,
+    width : true,
+    graphemes : true,
+    is_nfc : true,
+  )]("你好世界" [:])
+  assert_true(p_cjk.is_pure_ltr)
+  assert_eq(p_cjk.width, 8)
+  assert_eq(p_cjk.graphemes, 4)
+  assert_true(p_cjk.is_nfc)
+
+  // Empty schema prunes the entire pass
+  let empty_res = @text.profile_text[#()]("anything" [:])
+  assert_eq(empty_res, #())
+
+  // Ambient AmbiguousWidth::Wide changes width metric in profiler
+  let p_narrow = @text.profile_text[#(width : true)]("\u{03B1}\u{03B2}" [:])
+  assert_eq(p_narrow.width, 2)
+  let p_wide = @text.profile_text[#(width : true)](
+    "\u{03B1}\u{03B2}" [:],
+    using ambiguous = Wide,
+  )
+  assert_eq(p_wide.width, 4)
+}
+
+///|
+test "ambient capabilities: using/given locale, width, linebreak, bidi, and analyze_paragraph" {
+  // Turkish locale capability threading + explicit inline override
+  given locale : @case.CaseLocale = Turkish
+  assert_eq(@text.uppercase("istanbul" [:]), "\u{0130}STANBUL")
+  assert_eq(@text.lowercase("I" [:]), "\u{0131}")
+  assert_true(@text.caseless_equal("I" [:], "\u{0131}" [:]))
+  assert_true(@text.caseless_equal("\u{0130}" [:], "i" [:]))
+  assert_eq(@text.uppercase("istanbul" [:], using locale = Root), "ISTANBUL")
+
+  // Ambient AmbiguousWidth
+  given ambiguous : @width.AmbiguousWidth = Wide
+  assert_eq(@text.display_width("\u{03B1}" [:]), 2)
+  assert_eq(@text.char_display_width('\u{03B1}'), 2)
+  assert_eq(@text.display_width("\u{03B1}" [:], using ambiguous = Narrow), 1)
+
+  // Ambient LineBreakOptions + BaseDirection
+  given lb : @linebreak.LineBreakOptions = @linebreak.LineBreakOptions::new(
+    word_break=BreakAll,
+  )
+  given dir : @bidi.BaseDirection = Rtl
+  let lb_all = @text.ambient_line_breaks("abcd" [:])
+  let lb_norm = @text.ambient_line_breaks(
+    "abcd" [:],
+    using lb = @linebreak.LineBreakOptions::default(),
+  )
+  assert_true(lb_all.length() > lb_norm.length())
+  let bidi_rtl = @text.resolve_bidi("hello" [:])
+  assert_eq(bidi_rtl.base_level, 1)
+  let runs = @text.visual_runs_utf16("hello" [:], using dir = Ltr)
+  assert_eq(runs.length(), 1)
+  assert_false(runs[0].is_rtl())
+
+  // Combined 4-capability analyze_paragraph + default_typography NamedTuple
+  let summary = @text.analyze_paragraph("I \u{03B1}" [:])
+  let #(width~, graphemes~, base_level~, folded~, ..) = summary
+  assert_eq(graphemes, 3)
+  assert_eq(width, 4) // 'I'(1) + ' '(1) + Wide 'α'(2)
+  assert_eq(base_level, 1) // ambient Rtl
+  assert_eq(folded, "\u{0131} \u{03B1}") // ambient Turkish casefold
+
+  let defaults = @text.default_typography()
+  assert_eq(defaults.locale, @case.CaseLocale::Root)
+  assert_eq(defaults.ambiguous, @width.AmbiguousWidth::Narrow)
+  assert_eq(defaults.dir, @bidi.BaseDirection::Auto)
+}
+
+///|
+test "profile_text extended metrics: is_nfkc, is_nfkd, has_math, is_trojan_safe" {
+  given ambiguous : @width.AmbiguousWidth = Narrow
+  let p1 = @text.profile_text[#(
+    is_nfkc : true,
+    is_nfkd : true,
+    has_math : true,
+    is_trojan_safe : true,
+  )]("∑ x_i = 1" [:])
+  assert_true(p1.is_nfkc)
+  assert_true(p1.is_nfkd)
+  assert_true(p1.has_math)
+  assert_true(p1.is_trojan_safe)
+
+  let p2 = @text.profile_text[#(
+    is_nfkc : true,
+    is_nfkd : true,
+    has_math : true,
+    is_trojan_safe : true,
+  )]("ﬁ\u{202E}hello" [:])
+  assert_false(p2.is_nfkc)
+  assert_false(p2.is_nfkd)
+  assert_false(p2.has_math)
+  assert_false(p2.is_trojan_safe)
+}

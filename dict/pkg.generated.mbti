@@ -1,0 +1,25 @@
+// Generated file, DON'T EDIT IT
+package "graft-contrib/unicode/dict"
+
+import {
+  "graft-contrib/unicode/linebreak",
+}
+
+// Values
+pub fn line_breaks_with_dict(StringView, WordDict?, options? : @linebreak.LineBreakOptions) -> Array[(Int32, @linebreak.BreakKind)]
+
+pub fn se_asian_syllable_breaks(ArrayView[Int32], Int32, Int32) -> Array[Int32]
+
+// Errors
+
+// Types and methods
+type WordDict
+pub fn WordDict::contains(Self, StringView) -> Bool
+pub fn WordDict::from_datrie(Bytes) -> Self?
+pub fn WordDict::from_weighted_words(Array[(StringView, Int32)]) -> Self
+pub fn WordDict::from_words(Array[StringView]) -> Self
+pub fn WordDict::segment_cps(Self, ArrayView[Int32], Int32, Int32) -> Array[Int32]
+
+// Type aliases
+
+// Traits

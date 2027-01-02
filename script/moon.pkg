@@ -1,0 +1,5 @@
+import {
+  "graft-contrib/unicode/ucd",
+}
+
+pkgtype(kind: "library")

@@ -1,0 +1,96 @@
+// Generated file, DON'T EDIT IT
+package "graft-contrib/unicode/math"
+
+import {
+  "graft-contrib/unicode/ucd",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn accent_to_combining(Char) -> Char?
+
+pub fn accent_to_spacing(Char) -> Char?
+
+pub fn base_math_char(Char) -> Char
+
+pub fn decompose_accented(Char, dotless? : Bool) -> (Char, Array[Char])?
+
+pub fn from_dotless(Char) -> Char?
+
+pub fn from_math_styled(Char) -> (Char, MathVariant)?
+
+pub fn from_math_styled_cp(Int32) -> (Int32, MathVariant)?
+
+pub fn is_binary_or_vary(Char) -> Bool
+
+pub fn is_combining_math_accent(Char) -> Bool
+
+pub fn is_delimiter(Char) -> Bool
+
+pub fn is_delimiter_class(@ucd.MathClass) -> Bool
+
+pub fn is_large_operator(Char) -> Bool
+
+pub fn is_math(Char) -> Bool
+
+pub fn is_math_cp(Int32) -> Bool
+
+pub fn is_math_diacritic(Char) -> Bool
+
+pub fn is_math_variation_selector(Char) -> Bool
+
+pub fn is_operator_class(@ucd.MathClass) -> Bool
+
+pub fn is_relation(Char) -> Bool
+
+pub fn is_stretchy_class(@ucd.MathClass) -> Bool
+
+pub fn math_class(Char) -> @ucd.MathClass?
+
+pub fn math_class_cp(Int32) -> @ucd.MathClass?
+
+pub fn math_mirror(Char) -> Char?
+
+pub fn math_paired_delimiter(Char) -> Char?
+
+pub fn math_script_chancery(Char) -> String
+
+pub fn math_script_roundhand(Char) -> String
+
+pub fn restyle_math_char(Char, MathVariant) -> Char?
+
+pub fn supports_script_style_vs(Char) -> Bool
+
+pub fn to_dotless(Char) -> Char?
+
+pub fn to_math_styled(Char, MathVariant) -> Char?
+
+pub fn to_math_styled_cp(Int32, MathVariant) -> Int32?
+
+pub fn to_math_styled_str(StringView, MathVariant) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum MathVariant {
+  Serif
+  Bold
+  Italic
+  BoldItalic
+  Script
+  BoldScript
+  Fraktur
+  BoldFraktur
+  DoubleStruck
+  Sans
+  SansBold
+  SansItalic
+  SansBoldItalic
+  Monospace
+}
+
+// Type aliases
+pub using @ucd {type MathClass}
+
+// Traits

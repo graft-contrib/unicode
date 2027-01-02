@@ -1,0 +1,59 @@
+// Generated file, DON'T EDIT IT
+package "graft-contrib/unicode/ident"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn find_bidi_controls(StringView) -> Array[(Int32, Char)]
+
+pub fn is_bidi_control(Char) -> Bool
+
+pub fn is_bidi_control_cp(Int32) -> Bool
+
+pub fn is_id_continue(Char) -> Bool
+
+pub fn is_id_continue_cp(Int32) -> Bool
+
+pub fn is_id_start(Char) -> Bool
+
+pub fn is_id_start_cp(Int32) -> Bool
+
+pub fn is_pattern_syntax(Char) -> Bool
+
+pub fn is_pattern_syntax_cp(Int32) -> Bool
+
+pub fn is_pattern_white_space(Char) -> Bool
+
+pub fn is_pattern_white_space_cp(Int32) -> Bool
+
+pub fn is_trojan_source_safe(StringView) -> Bool
+
+pub fn is_valid_id(StringView) -> Bool
+
+pub fn is_valid_identifier(StringView, profile? : IdentifierProfile) -> Bool
+
+pub fn is_valid_xid(StringView) -> Bool
+
+pub fn is_xid_continue(Char) -> Bool
+
+pub fn is_xid_continue_cp(Int32) -> Bool
+
+pub fn is_xid_start(Char) -> Bool
+
+pub fn is_xid_start_cp(Int32) -> Bool
+
+// Errors
+
+// Types and methods
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum IdentifierProfile {
+  Default
+  Programming
+  Hyphenated
+}
+
+// Type aliases
+
+// Traits

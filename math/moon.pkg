@@ -1,0 +1,12 @@
+import {
+  "moonbitlang/core/debug",
+  "graft-contrib/unicode/ucd",
+  "graft-contrib/unicode/norm",
+}
+
+import {
+  "graft-contrib/unicode/ucd",
+  "graft-contrib/unicode/norm",
+} for "test"
+
+pkgtype(kind: "library")

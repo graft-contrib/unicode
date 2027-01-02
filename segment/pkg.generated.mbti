@@ -1,0 +1,135 @@
+// Generated file, DON'T EDIT IT
+package "graft-contrib/unicode/segment"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn grapheme_boundaries(StringView) -> Array[Int32]
+
+pub fn grapheme_break_property_cp(Int32) -> GraphemeBreakProperty
+
+pub fn grapheme_breaks_cps(ArrayView[Int32]) -> Array[Bool]
+
+pub fn grapheme_neighbors_window(ArrayView[Int32], Int32, Bool, Bool) -> (Int32, Int32, Bool)?
+
+pub fn graphemes(StringView) -> Array[StringView]
+
+pub fn is_grapheme_boundary(StringView, Int32) -> Bool
+
+pub fn next_grapheme_boundary(StringView, Int32) -> Int32?
+
+pub fn next_word_boundary(StringView, Int32) -> Int32?
+
+pub fn prev_grapheme_boundary(StringView, Int32) -> Int32?
+
+pub fn prev_word_boundary(StringView, Int32) -> Int32?
+
+pub fn sentence_boundaries(StringView) -> Array[Int32]
+
+pub fn sentence_break_property_cp(Int32) -> SentenceBreakProperty
+
+pub fn sentence_breaks_cps(ArrayView[Int32]) -> Array[Bool]
+
+pub fn sentences(StringView) -> Array[StringView]
+
+pub fn word_boundaries(StringView) -> Array[Int32]
+
+pub fn word_break_property_cp(Int32) -> WordBreakProperty
+
+pub fn word_breaks_cps(ArrayView[Int32]) -> Array[Bool]
+
+pub fn words(StringView) -> Array[StringView]
+
+// Errors
+
+// Types and methods
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum GraphemeBreakProperty {
+  Other
+  CR
+  LF
+  Control
+  Extend
+  ZWJ
+  Regional_Indicator
+  Prepend
+  SpacingMark
+  L
+  V
+  T
+  LV
+  LVT
+}
+pub fn GraphemeBreakProperty::from_code(Int32) -> Self
+pub fn GraphemeBreakProperty::to_code(Self) -> Int32
+
+type GraphemeIter
+pub fn GraphemeIter::iter(Self) -> Iter[(Int32, Int32)]
+pub fn GraphemeIter::new(StringView) -> Self
+pub fn GraphemeIter::next(Self) -> (Int32, Int32)?
+pub fn GraphemeIter::next_slice(Self) -> StringView?
+pub fn GraphemeIter::offset(Self) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum SentenceBreakProperty {
+  Other
+  CR
+  LF
+  Extend
+  Sep
+  Format
+  Sp
+  Lower
+  Upper
+  OLetter
+  Numeric
+  ATerm
+  SContinue
+  STerm
+  Close
+}
+pub fn SentenceBreakProperty::from_code(Int32) -> Self
+pub fn SentenceBreakProperty::to_code(Self) -> Int32
+
+type SentenceIter
+pub fn SentenceIter::iter(Self) -> Iter[(Int32, Int32)]
+pub fn SentenceIter::new(StringView) -> Self
+pub fn SentenceIter::next(Self) -> (Int32, Int32)?
+pub fn SentenceIter::next_slice(Self) -> StringView?
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum WordBreakProperty {
+  Other
+  CR
+  LF
+  Newline
+  Extend
+  ZWJ
+  Regional_Indicator
+  Format
+  Katakana
+  ALetter
+  Single_Quote
+  Double_Quote
+  MidNumLet
+  MidLetter
+  MidNum
+  Numeric
+  ExtendNumLet
+  Hebrew_Letter
+  WSegSpace
+}
+pub fn WordBreakProperty::from_code(Int32) -> Self
+pub fn WordBreakProperty::to_code(Self) -> Int32
+
+type WordIter
+pub fn WordIter::iter(Self) -> Iter[(Int32, Int32)]
+pub fn WordIter::new(StringView) -> Self
+pub fn WordIter::next(Self) -> (Int32, Int32)?
+pub fn WordIter::next_slice(Self) -> StringView?
+
+// Type aliases
+
+// Traits

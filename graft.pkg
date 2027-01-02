@@ -1,0 +1,2 @@
+export_macros = "./plugin"
+mbt_compat = "strict"

@@ -1,0 +1,1636 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+const DEFAULT_UCD_DIR : String = "/usr/share/unicode/ucd"
+
+///|
+const MAX_CP : Int = 0x110000
+
+///|
+const BLOCK_SIZE : Int = 128
+
+///|
+const BLOCK_SHIFT : Int = 7
+
+///|
+fn parse_hex(s : StringView) -> Int raise {
+  let mut val = 0
+  let mut any = false
+  for ch in s {
+    let c = ch.to_int()
+    if c >= '0'.to_int() && c <= '9'.to_int() {
+      val = (val << 4) | (c - '0'.to_int())
+      any = true
+    } else if c >= 'A'.to_int() && c <= 'F'.to_int() {
+      val = (val << 4) | (c - 'A'.to_int() + 10)
+      any = true
+    } else if c >= 'a'.to_int() && c <= 'f'.to_int() {
+      val = (val << 4) | (c - 'a'.to_int() + 10)
+      any = true
+    } else {
+      break
+    }
+  }
+  if !any {
+    fail("invalid hex: \{s}")
+  }
+  val
+}
+
+///|
+fn parse_cp_range(field : StringView) -> (Int, Int) raise {
+  let t = field.trim()
+  match t.find("..") {
+    Some(i) => {
+      let lo = parse_hex(t[:i])
+      let hi = parse_hex(t[i + 2:])
+      (lo, hi)
+    }
+    None => {
+      let cp = parse_hex(t)
+      (cp, cp)
+    }
+  }
+}
+
+///|
+fn parse_cp_seq(field : StringView) -> Array[Int] raise {
+  let out : Array[Int] = []
+  for part in field.trim().split(" ") {
+    let p = part.trim()
+    if p.length() > 0 {
+      out.push(parse_hex(p))
+    }
+  }
+  out
+}
+
+///|
+fn strip_comment(line : StringView) -> StringView {
+  match line.find("#") {
+    Some(i) => line[:i].trim()
+    None => line.trim()
+  }
+}
+
+///|
+fn split_semicolon(line : StringView) -> Array[String] {
+  let out : Array[String] = []
+  for part in line.split(";") {
+    out.push(part.trim().to_owned())
+  }
+  out
+}
+
+///|
+fn hex_byte(v : Int) -> String {
+  let digits = "0123456789ABCDEF"
+  let hi = (v >> 4) & 0xF
+  let lo = v & 0xF
+  "\\x" + digits[hi:hi + 1].to_owned() + digits[lo:lo + 1].to_owned()
+}
+
+///|
+fn emit_join_bytes_fn(sb : StringBuilder) -> Unit {
+  let code =
+    #|///|
+    #|/// Flattens 256-byte chunks with a single copy so generated tables neither
+    #|/// exceed JS parser expression depth limits nor exceed MoonBit's
+    #|/// 65,535-column line limit (`[0033]`).
+    #|fn join_bytes(chunks : Array[Bytes]) -> Bytes {
+    #|  let mut total = 0
+    #|  for c in chunks {
+    #|    total += c.length()
+    #|  }
+    #|  let out = FixedArray::make(total, b'\x00')
+    #|  let mut off = 0
+    #|  for c in chunks {
+    #|    for i in 0..<c.length() {
+    #|      out[off] = c[i]
+    #|      off += 1
+    #|    }
+    #|  }
+    #|  Bytes::from_array(out)
+    #|}
+    #|
+    #|
+  sb.write_string(code)
+}
+
+///|
+/// Emits a `Bytes` table constant as a flat `join_bytes([...])` call with
+/// 256-byte chunks to avoid JS parser expression depth limits from deep `+`
+/// chains and MoonBit's 65,535-column `[0033]` line limit.
+fn emit_bytes_const(
+  sb : StringBuilder,
+  name : String,
+  data : Array[Int],
+) -> Unit {
+  let len = data.length()
+  let chunk = 256
+  sb.write_string("///|\n")
+  sb.write_string("let ")
+  sb.write_string(name)
+  if len == 0 {
+    sb.write_string(" : Bytes = b\"\"\n\n")
+    return
+  }
+  if len <= chunk {
+    sb.write_string(" : Bytes = b\"")
+    for j in 0..<len {
+      sb.write_string(hex_byte(data[j] & 0xFF))
+    }
+    sb.write_string("\"\n\n")
+    return
+  }
+  sb.write_string(" : Bytes = join_bytes([\n")
+  let mut i = 0
+  while i < len {
+    sb.write_string("  b\"")
+    let end = if i + chunk < len { i + chunk } else { len }
+    for j in i..<end {
+      sb.write_string(hex_byte(data[j] & 0xFF))
+    }
+    sb.write_string("\",\n")
+    i = end
+  }
+  sb.write_string("])\n\n")
+}
+
+///|
+fn emit_bytes_const_from_u16_le(
+  sb : StringBuilder,
+  name : String,
+  data : Array[Int],
+) -> Unit {
+  let raw : Array[Int] = Array(capacity=data.length() * 2)
+  for v in data {
+    raw.push(v & 0xFF)
+    raw.push((v >> 8) & 0xFF)
+  }
+  emit_bytes_const(sb, name, raw)
+}
+
+///|
+fn emit_int_array(
+  sb : StringBuilder,
+  name : String,
+  data : Array[Int],
+) -> Unit {
+  sb.write_string("///|\n")
+  sb.write_string("let ")
+  sb.write_string(name)
+  sb.write_string(" : ReadOnlyArray[Int32] = [\n")
+  let mut i = 0
+  let per_line = 12
+  while i < data.length() {
+    sb.write_string("  ")
+    let end = if i + per_line < data.length() {
+      i + per_line
+    } else {
+      data.length()
+    }
+    for j in i..<end {
+      sb.write_string(data[j].to_string())
+      sb.write_string(", ")
+    }
+    sb.write_string("\n")
+    i = end
+  }
+  sb.write_string("]\n\n")
+}
+
+///|
+fn emit_uint64_array(
+  sb : StringBuilder,
+  name : String,
+  data : Array[UInt64],
+) -> Unit {
+  sb.write_string("///|\n")
+  sb.write_string("let ")
+  sb.write_string(name)
+  sb.write_string(" : ReadOnlyArray[UInt64] = [\n")
+  let mut i = 0
+  let per_line = 6
+  while i < data.length() {
+    sb.write_string("  ")
+    let end = if i + per_line < data.length() {
+      i + per_line
+    } else {
+      data.length()
+    }
+    for j in i..<end {
+      sb.write_string(data[j].to_string())
+      sb.write_string("UL, ")
+    }
+    sb.write_string("\n")
+    i = end
+  }
+  sb.write_string("]\n\n")
+}
+
+///|
+fn emit_string_array(
+  sb : StringBuilder,
+  name : String,
+  data : Array[String],
+) -> Unit {
+  sb.write_string("///|\n")
+  sb.write_string("let ")
+  sb.write_string(name)
+  sb.write_string(" : ReadOnlyArray[String] = [\n")
+  for s in data {
+    sb.write_string("  \"")
+    for ch in s {
+      if ch == '"' {
+        sb.write_string("\\\"")
+      } else if ch == '\\' {
+        sb.write_string("\\\\")
+      } else {
+        sb.write_char(ch)
+      }
+    }
+    sb.write_string("\",\n")
+  }
+  sb.write_string("]\n\n")
+}
+
+///|
+fn emit_byte_trie(
+  sb : StringBuilder,
+  prefix : String,
+  values : Array[Int],
+) -> Unit {
+  let num_blocks = MAX_CP >> BLOCK_SHIFT
+  let stage1 : Array[Int] = Array(capacity=num_blocks)
+  let stage2 : Array[Int] = []
+  let seen : Map[Bytes, Int] = Map([])
+  for b in 0..<num_blocks {
+    let base = b * BLOCK_SIZE
+    let key_arr = FixedArray::make(BLOCK_SIZE, b'\x00')
+    for k in 0..<BLOCK_SIZE {
+      key_arr[k] = (values[base + k] & 0xFF).to_byte()
+    }
+    let key = key_arr.unsafe_reinterpret_as_bytes()
+    match seen.get(key) {
+      Some(idx) => stage1.push(idx)
+      None => {
+        let idx = stage2.length() >> BLOCK_SHIFT
+        seen[key] = idx
+        stage1.push(idx)
+        for k in 0..<BLOCK_SIZE {
+          stage2.push(values[base + k] & 0xFF)
+        }
+      }
+    }
+  }
+  emit_bytes_const_from_u16_le(sb, prefix + "_stage1", stage1)
+  emit_bytes_const(sb, prefix + "_stage2", stage2)
+}
+
+///|
+fn emit_u16_trie(
+  sb : StringBuilder,
+  prefix : String,
+  values : Array[Int],
+) -> Unit {
+  let num_blocks = MAX_CP >> BLOCK_SHIFT
+  let stage1 : Array[Int] = Array(capacity=num_blocks)
+  let stage2 : Array[Int] = []
+  let seen : Map[Bytes, Int] = Map([])
+  for b in 0..<num_blocks {
+    let base = b * BLOCK_SIZE
+    let key_arr = FixedArray::make(BLOCK_SIZE * 2, b'\x00')
+    for k in 0..<BLOCK_SIZE {
+      let v = values[base + k]
+      key_arr[k * 2] = (v & 0xFF).to_byte()
+      key_arr[k * 2 + 1] = ((v >> 8) & 0xFF).to_byte()
+    }
+    let key = key_arr.unsafe_reinterpret_as_bytes()
+    match seen.get(key) {
+      Some(idx) => stage1.push(idx)
+      None => {
+        let idx = (stage2.length() / 2) >> BLOCK_SHIFT
+        seen[key] = idx
+        stage1.push(idx)
+        for k in 0..<BLOCK_SIZE {
+          let v = values[base + k]
+          stage2.push(v & 0xFF)
+          stage2.push((v >> 8) & 0xFF)
+        }
+      }
+    }
+  }
+  emit_bytes_const_from_u16_le(sb, prefix + "_stage1", stage1)
+  emit_bytes_const(sb, prefix + "_stage2", stage2)
+}
+
+///|
+fn emit_enum(
+  sb : StringBuilder,
+  type_name : String,
+  variants : Array[String],
+) -> Unit {
+  sb.write_string("///|\n")
+  sb.write_string("#derive(Eq, Hash, @debug.Debug)\n")
+  sb.write_string("pub(all) enum ")
+  sb.write_string(type_name)
+  sb.write_string(" {\n")
+  for v in variants {
+    sb.write_string("  ")
+    sb.write_string(v)
+    sb.write_string("\n")
+  }
+  sb.write_string("}\n\n")
+  sb.write_string("///|\n")
+  sb.write_string("pub fn ")
+  sb.write_string(type_name)
+  sb.write_string("::from_code(code : Int32) -> ")
+  sb.write_string(type_name)
+  sb.write_string(" {\n")
+  sb.write_string("  match code {\n")
+  for i, v in variants {
+    if i == variants.length() - 1 {
+      sb.write_string("    _ => ")
+    } else {
+      sb.write_string("    ")
+      sb.write_string(i.to_string())
+      sb.write_string(" => ")
+    }
+    sb.write_string(v)
+    sb.write_string("\n")
+  }
+  sb.write_string("  }\n")
+  sb.write_string("}\n\n")
+  sb.write_string("///|\n")
+  sb.write_string("pub fn ")
+  sb.write_string(type_name)
+  sb.write_string("::to_code(self : ")
+  sb.write_string(type_name)
+  sb.write_string(") -> Int32 {\n")
+  sb.write_string("  match self {\n")
+  for i, v in variants {
+    sb.write_string("    ")
+    sb.write_string(v)
+    sb.write_string(" => ")
+    sb.write_string(i.to_string())
+    sb.write_string("\n")
+  }
+  sb.write_string("  }\n")
+  sb.write_string("}\n\n")
+}
+
+///|
+fn parse_dec(s : StringView) -> Int {
+  let mut val = 0
+  for ch in s {
+    let c = ch.to_int()
+    if c >= '0'.to_int() && c <= '9'.to_int() {
+      val = val * 10 + (c - '0'.to_int())
+    }
+  }
+  val
+}
+
+///|
+async fn read_text(path : String) -> String {
+  @utf8.decode_lossy(@fs.read_binary(path))
+}
+
+///|
+async fn write_text(path : String, content : String) -> Unit {
+  @fs.write_binary(path, @utf8.encode(content)[:])
+}
+
+///|
+fn index_of_name(names : Array[String], name : String) -> Int raise {
+  for i, n in names {
+    if n == name {
+      return i
+    }
+  }
+  fail("unknown enum variant name: \{name}")
+}
+
+///|
+fn to_pascal_case(raw : String) -> String {
+  let sb = StringBuilder()
+  let mut cap = true
+  for ch in raw {
+    if ch == '_' || ch == '-' || ch == ' ' {
+      cap = true
+    } else if cap {
+      if ch >= 'a' && ch <= 'z' {
+        sb.write_char((ch.to_int() - 32).unsafe_to_char())
+      } else {
+        sb.write_char(ch)
+      }
+      cap = false
+    } else {
+      sb.write_char(ch)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+async fn main {
+  let out_root = "."
+  let ucd_dir = match @env.get_env_var("UCD_DIR") {
+    Some(d) => if d.length() > 0 { d } else { DEFAULT_UCD_DIR }
+    None => DEFAULT_UCD_DIR
+  }
+
+  // Canonical enum orders (explicit, deterministic)
+  let gc_names = [
+    "Cn", "Cc", "Cf", "Co", "Cs", "Ll", "Lm", "Lo", "Lt", "Lu", "Mc", "Me", "Mn",
+    "Nd", "Nl", "No", "Pc", "Pd", "Pe", "Pf", "Pi", "Po", "Ps", "Sc", "Sk", "Sm",
+    "So", "Zl", "Zp", "Zs",
+  ]
+  let bc_names = [
+    "L", "R", "AL", "EN", "ES", "ET", "AN", "CS", "NSM", "BN", "B", "S", "WS", "ON",
+    "LRE", "LRO", "RLE", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI",
+  ]
+  let eaw_names = ["N", "Na", "H", "A", "W", "F"]
+  let jt_names = ["U", "C", "D", "L", "R", "T"]
+  let incb_names = ["None", "Linker", "Consonant", "Extend"]
+  let mc_names = [
+    "Normal", "Alphabetic", "Binary", "Closing", "Diacritic", "Fence", "GlyphPart",
+    "Large", "Opening", "Punctuation", "Relation", "Space", "Unary", "Vary",
+    "Special",
+  ]
+  let mc_short_names = [
+    "N", "A", "B", "C", "D", "F", "G", "L", "O", "P", "R", "S", "U", "V", "X",
+  ]
+  let dt_names = [
+    "None", "Canonical", "Font", "NoBreak", "Initial", "Medial", "Final",
+    "Isolated", "Circle", "Super", "Sub", "Vertical", "Wide", "Narrow", "Small",
+    "Square", "Fraction", "Compat",
+  ]
+  let nt_names = ["None", "Decimal", "Digit", "Numeric"]
+  let gbp_names = [
+    "Other", "CR", "LF", "Control", "Extend", "ZWJ", "Regional_Indicator", "Prepend",
+    "SpacingMark", "L", "V", "T", "LV", "LVT",
+  ]
+  let wbp_names = [
+    "Other", "CR", "LF", "Newline", "Extend", "ZWJ", "Regional_Indicator", "Format",
+    "Katakana", "ALetter", "Single_Quote", "Double_Quote", "MidNumLet", "MidLetter",
+    "MidNum", "Numeric", "ExtendNumLet", "Hebrew_Letter", "WSegSpace",
+  ]
+  let sbp_names = [
+    "Other", "CR", "LF", "Extend", "Sep", "Format", "Sp", "Lower", "Upper", "OLetter",
+    "Numeric", "ATerm", "SContinue", "STerm", "Close",
+  ]
+  let vo_names = ["R", "U", "Tu", "Tr"]
+  let lb_names = [
+    "XX", "AI", "AK", "AL", "AP", "AS", "B2", "BA", "BB", "BK", "CB", "CJ", "CL",
+    "CM", "CP", "CR", "EB", "EM", "EX", "GL", "H2", "H3", "HH", "HL", "HY", "ID",
+    "IN", "IS", "JL", "JT", "JV", "LF", "NL", "NS", "NU", "OP", "PO", "PR", "QU",
+    "RI", "SA", "SG", "SP", "SY", "VF", "VI", "WJ", "ZW", "ZWJ",
+  ]
+
+  // Allocate per-codepoint property arrays
+  let gc = Array::make(MAX_CP, 0)
+  let ccc = Array::make(MAX_CP, 0)
+  let bc = Array::make(MAX_CP, 0) // default L; overridden by @missing rules
+  let eaw = Array::make(MAX_CP, 0) // N
+  let jt = Array::make(MAX_CP, 0) // U
+  let flags = Array::make(MAX_CP, 0)
+  let flags2 = Array::make(MAX_CP, 0)
+  let mc = Array::make(MAX_CP, 0) // 0 = unassigned, 1..=15 = MathClass
+  let dt = Array::make(MAX_CP, 0) // DecompositionType (0 = None)
+  let num = Array::make(MAX_CP, 0) // bits 0..1 = NumericType, bits 2..5 = digit value (0..9)
+  let age = Array::make(MAX_CP, 0) // 0 = unassigned, 1..=N = index into age table
+  let gbp = Array::make(MAX_CP, 0)
+  let wbp = Array::make(MAX_CP, 0)
+  let sbp = Array::make(MAX_CP, 0)
+  let lb = Array::make(MAX_CP, 0) // XX
+  let vo = Array::make(MAX_CP, 0) // R (@missing default)
+
+  // Normalization arrays
+  let norm_qc = Array::make(MAX_CP, 0) // bit0=NFD_N, bit1=NFKD_N, bits2..3=NFC(0Y,1N,2M), bits4..5=NFKC(0Y,1N,2M), bit6=FullCompExcl
+  let canon_decomp : Array[(Int, Array[Int])] = []
+  let compat_decomp : Array[(Int, Array[Int])] = []
+
+  // Case arrays
+  let lower_simple : Array[(Int, Int)] = []
+  let upper_simple : Array[(Int, Int)] = []
+  let title_simple : Array[(Int, Int)] = []
+  let lower_full : Array[(Int, Array[Int])] = []
+  let upper_full : Array[(Int, Array[Int])] = []
+  let title_full : Array[(Int, Array[Int])] = []
+  let fold_full : Array[(Int, Array[Int])] = []
+  let fold_simple : Array[(Int, Int)] = []
+
+  // Script table (build dynamically, deterministic sorted order with Unknown/Common/Inherited first)
+  let script_raw_to_id : Map[String, Int] = Map([])
+  let script_names : Array[String] = []
+  fn register_script(raw : String) -> Int {
+    match script_raw_to_id.get(raw) {
+      Some(id) => id
+      None => {
+        let id = script_names.length()
+        script_raw_to_id[raw] = id
+        script_names.push(raw)
+        id
+      }
+    }
+  }
+  let _ = register_script("Unknown")
+  let _ = register_script("Common")
+  let _ = register_script("Inherited")
+  let script_prop = Array::make(MAX_CP, 0)
+
+  // Parse PropertyValueAliases.txt for long->short Bidi_Class aliases
+  let pva_src = read_text(ucd_dir + "/PropertyValueAliases.txt")
+  let bc_alias_to_id : Map[String, Int] = Map([])
+  for i, n in bc_names {
+    bc_alias_to_id[n] = i
+  }
+  for line_v in pva_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 3 && parts[0] == "bc" {
+      match bc_alias_to_id.get(parts[1]) {
+        Some(id) =>
+          for k in 2..<parts.length() {
+            bc_alias_to_id[parts[k]] = id
+          }
+        None => ()
+      }
+    }
+  }
+  // Parse exact @missing and data lines from extracted/DerivedBidiClass.txt (Unicode 18.0.0 authoritative)
+  let bc_default_src = read_text(ucd_dir + "/extracted/DerivedBidiClass.txt")
+  for line_v in bc_default_src.split("\n") {
+    let trimmed = line_v.trim()
+    if trimmed.has_prefix("# @missing:") {
+      let rest = trimmed[11:].trim()
+      let parts = split_semicolon(rest)
+      if parts.length() >= 2 {
+        let (lo, hi) = parse_cp_range(parts[0])
+        let val = match bc_alias_to_id.get(parts[1]) {
+          Some(v) => v
+          None => fail("unknown bidi class alias: \{parts[1]}")
+        }
+        for cp in lo..<=hi {
+          bc[cp] = val
+        }
+      }
+    }
+  }
+  // Now parse actual DerivedBidiClass.txt data lines (includes all UnicodeData overrides)
+  for line_v in bc_default_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      let val = index_of_name(bc_names, parts[1])
+      for cp in lo..<=hi {
+        bc[cp] = val
+      }
+    }
+  }
+
+  // Parse UnicodeData.txt
+  let udata_src = read_text(ucd_dir + "/UnicodeData.txt")
+  let mut range_start = -1
+  for line_v in udata_src.split("\n") {
+    let line = line_v.trim()
+    if line.length() == 0 {
+      continue
+    }
+    let cols = split_semicolon(line)
+    if cols.length() < 15 {
+      continue
+    }
+    let cp = parse_hex(cols[0])
+    let name = cols[1]
+    let gc_v = index_of_name(gc_names, cols[2])
+    let ccc_v = parse_dec(cols[3])
+    if name.has_suffix(", First>") {
+      range_start = cp
+      continue
+    } else if name.has_suffix(", Last>") && range_start >= 0 {
+      for c in range_start..<=cp {
+        gc[c] = gc_v
+        ccc[c] = ccc_v
+      }
+      range_start = -1
+      continue
+    } else {
+      gc[cp] = gc_v
+      ccc[cp] = ccc_v
+    }
+    // Decomposition (col 5)
+    let decomp_str = cols[5]
+    if decomp_str.length() > 0 {
+      if decomp_str.has_prefix("<") {
+        match decomp_str.find(">") {
+          Some(gt) => {
+            let tag = decomp_str[1:gt].to_owned()
+            let dt_code = match tag {
+              "font" => 2
+              "noBreak" => 3
+              "initial" => 4
+              "medial" => 5
+              "final" => 6
+              "isolated" => 7
+              "circle" => 8
+              "super" => 9
+              "sub" => 10
+              "vertical" => 11
+              "wide" => 12
+              "narrow" => 13
+              "small" => 14
+              "square" => 15
+              "fraction" => 16
+              "compat" => 17
+              _ => fail("unknown decomposition tag: <\{tag}>")
+            }
+            dt[cp] = dt_code
+            let seq = parse_cp_seq(decomp_str[gt + 1:])
+            if seq.length() > 0 {
+              compat_decomp.push((cp, seq))
+            }
+          }
+          None => ()
+        }
+      } else {
+        dt[cp] = 1 // Canonical
+        let seq = parse_cp_seq(decomp_str)
+        if seq.length() > 0 {
+          canon_decomp.push((cp, seq))
+        }
+      }
+    }
+    // Decimal / Digit value (cols 6, 7) stored in bits 2..5 of num[cp]
+    if cols[6].length() > 0 {
+      let d = parse_dec(cols[6])
+      if d >= 0 && d <= 9 {
+        num[cp] = (num[cp] & 3) | (d << 2)
+      }
+    } else if cols[7].length() > 0 {
+      let d = parse_dec(cols[7])
+      if d >= 0 && d <= 9 {
+        num[cp] = (num[cp] & 3) | (d << 2)
+      }
+    }
+    // Case mappings (cols 12, 13, 14)
+    if cols[12].length() > 0 {
+      upper_simple.push((cp, parse_hex(cols[12])))
+    }
+    if cols[13].length() > 0 {
+      lower_simple.push((cp, parse_hex(cols[13])))
+    }
+    if cols[14].length() > 0 {
+      title_simple.push((cp, parse_hex(cols[14])))
+    }
+  }
+  // Algorithmic Hangul syllables have Canonical Decomposition_Type
+  for cp in 0xAC00..<=0xD7A3 {
+    dt[cp] = 1
+  }
+
+  // Parse EastAsianWidth.txt
+  let eaw_src = read_text(ucd_dir + "/EastAsianWidth.txt")
+  for line_v in eaw_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      let v = index_of_name(eaw_names, parts[1])
+      for cp in lo..<=hi {
+        eaw[cp] = v
+      }
+    }
+  }
+
+  // Parse ArabicShaping.txt (Joining_Type)
+  let ar_src = read_text(ucd_dir + "/ArabicShaping.txt")
+  for line_v in ar_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 3 {
+      let cp = parse_hex(parts[0])
+      jt[cp] = index_of_name(jt_names, parts[2])
+    }
+  }
+  // Mn, Me, Cf default to T (Transparent) per UCD Joining_Type rules if not listed
+  let mn_code = index_of_name(gc_names, "Mn")
+  let me_code = index_of_name(gc_names, "Me")
+  let cf_code = index_of_name(gc_names, "Cf")
+  let t_code = index_of_name(jt_names, "T")
+  for cp in 0..<MAX_CP {
+    if jt[cp] == 0 && (gc[cp] == mn_code || gc[cp] == me_code || gc[cp] == cf_code) {
+      jt[cp] = t_code
+    }
+  }
+  // Override explicit U entries from ArabicShaping.txt (e.g. ZWNJ/ZWJ)
+  for line_v in ar_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 3 {
+      let cp = parse_hex(parts[0])
+      jt[cp] = index_of_name(jt_names, parts[2])
+    }
+  }
+
+  // Parse DerivedCoreProperties.txt (flags + flags2 bits 0..7)
+  let dcp_src = read_text(ucd_dir + "/DerivedCoreProperties.txt")
+  for line_v in dcp_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() == 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      match parts[1] {
+        "Default_Ignorable_Code_Point" =>
+          for cp in lo..<=hi {
+            flags[cp] = flags[cp] | (1 << 6)
+          }
+        "Cased" =>
+          for cp in lo..<=hi {
+            flags[cp] = flags[cp] | (1 << 13)
+          }
+        "Case_Ignorable" =>
+          for cp in lo..<=hi {
+            flags[cp] = flags[cp] | (1 << 14)
+          }
+        "Math" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 0)
+          }
+        "Alphabetic" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 1)
+          }
+        "Lowercase" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 2)
+          }
+        "Uppercase" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 3)
+          }
+        "ID_Start" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 4)
+          }
+        "ID_Continue" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 5)
+          }
+        "XID_Start" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 6)
+          }
+        "XID_Continue" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 7)
+          }
+        _ => ()
+      }
+    } else if parts.length() >= 3 && parts[1] == "InCB" {
+      let (lo, hi) = parse_cp_range(parts[0])
+      let incb_v = index_of_name(incb_names, parts[2])
+      for cp in lo..<=hi {
+        flags[cp] = (flags[cp] & (0xFFFF ^ (3 << 11))) | (incb_v << 11)
+      }
+    }
+  }
+
+  // Parse PropList.txt (flags + flags2 bits 8..15)
+  let prop_src = read_text(ucd_dir + "/PropList.txt")
+  for line_v in prop_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      match parts[1] {
+        "Variation_Selector" =>
+          for cp in lo..<=hi {
+            flags[cp] = flags[cp] | (1 << 7)
+          }
+        "White_Space" =>
+          for cp in lo..<=hi {
+            flags[cp] = flags[cp] | (1 << 8)
+          }
+        "Soft_Dotted" =>
+          for cp in lo..<=hi {
+            flags[cp] = flags[cp] | (1 << 15)
+          }
+        "Pattern_Syntax" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 8)
+          }
+        "Pattern_White_Space" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 9)
+          }
+        "Diacritic" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 10)
+          }
+        "Dash" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 11)
+          }
+        "Quotation_Mark" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 12)
+          }
+        "Hex_Digit" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 13)
+          }
+        "Deprecated" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 14)
+          }
+        "Noncharacter_Code_Point" =>
+          for cp in lo..<=hi {
+            flags2[cp] = flags2[cp] | (1 << 15)
+          }
+        _ => ()
+      }
+    }
+  }
+
+  // Parse UTR #25 MathClass.txt
+  let mc_src = read_text(ucd_dir + "/MathClass.txt")
+  for line_v in mc_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 && parts[1].length() > 0 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      let v = index_of_name(mc_short_names, parts[1]) + 1
+      for cp in lo..<=hi {
+        mc[cp] = v
+      }
+    }
+  }
+
+  // Parse extracted/DerivedNumericType.txt (bits 0..1 of num[cp])
+  let nt_src = read_text(ucd_dir + "/extracted/DerivedNumericType.txt")
+  for line_v in nt_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      let nt_v = index_of_name(nt_names, parts[1])
+      for cp in lo..<=hi {
+        num[cp] = (num[cp] & (0xFF ^ 3)) | nt_v
+      }
+    }
+  }
+
+  // Parse DerivedAge.txt (Unicode version of first assignment)
+  let age_src = read_text(ucd_dir + "/DerivedAge.txt")
+  let age_entries : Array[(Int, Int, Int, Int)] = []
+  let age_ver_set : Map[Int, (Int, Int)] = Map([])
+  for line_v in age_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      let ver_str = parts[1]
+      match ver_str.find(".") {
+        Some(dot) => {
+          let maj = parse_dec(ver_str[:dot])
+          let min = parse_dec(ver_str[dot + 1:])
+          let key = maj * 100 + min
+          age_ver_set[key] = (maj, min)
+          age_entries.push((lo, hi, maj, min))
+        }
+        None => ()
+      }
+    }
+  }
+  let age_vers : Array[(Int, Int)] = []
+  for _, pair in age_ver_set {
+    age_vers.push(pair)
+  }
+  age_vers.sort_by(fn(a, b) {
+    if a.0 != b.0 {
+      a.0 - b.0
+    } else {
+      a.1 - b.1
+    }
+  })
+  let age_key_to_id : Map[Int, Int] = Map([])
+  for i, pair in age_vers {
+    age_key_to_id[pair.0 * 100 + pair.1] = i + 1
+  }
+  for e in age_entries {
+    let id = match age_key_to_id.get(e.2 * 100 + e.3) {
+      Some(v) => v
+      None => 0
+    }
+    for cp in e.0..<=e.1 {
+      age[cp] = id
+    }
+  }
+
+  // Parse Blocks.txt
+  let blocks_src = read_text(ucd_dir + "/Blocks.txt")
+  let block_entries : Array[(Int, Int, String)] = []
+  for line_v in blocks_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      block_entries.push((lo, hi, parts[1]))
+    }
+  }
+  block_entries.sort_by(fn(a, b) { a.0 - b.0 })
+
+  // Parse emoji/emoji-data.txt
+  let emoji_src = read_text(ucd_dir + "/emoji/emoji-data.txt")
+  for line_v in emoji_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      let bit = match parts[1] {
+        "Emoji" => 0
+        "Emoji_Presentation" => 1
+        "Emoji_Modifier" => 2
+        "Emoji_Modifier_Base" => 3
+        "Emoji_Component" => 4
+        "Extended_Pictographic" => 5
+        _ => -1
+      }
+      if bit >= 0 {
+        for cp in lo..<=hi {
+          flags[cp] = flags[cp] | (1 << bit)
+        }
+      }
+    }
+  }
+
+  // Parse BidiBrackets.txt
+  let bb_src = read_text(ucd_dir + "/BidiBrackets.txt")
+  let bracket_cp : Array[Int] = []
+  let bracket_pair : Array[Int] = []
+  for line_v in bb_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 3 {
+      let cp = parse_hex(parts[0])
+      let pair = parse_hex(parts[1])
+      let bt = if parts[2] == "o" { 1 } else { 2 }
+      flags[cp] = flags[cp] | (if bt == 1 { 1 << 9 } else { 1 << 10 })
+      bracket_cp.push(cp)
+      bracket_pair.push(pair)
+    }
+  }
+
+  // Parse BidiMirroring.txt
+  let bm_src = read_text(ucd_dir + "/BidiMirroring.txt")
+  let mirror_cp : Array[Int] = []
+  let mirror_dst : Array[Int] = []
+  for line_v in bm_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      mirror_cp.push(parse_hex(parts[0]))
+      mirror_dst.push(parse_hex(parts[1]))
+    }
+  }
+
+  // Parse Scripts.txt
+  let scripts_src = read_text(ucd_dir + "/Scripts.txt")
+  for line_v in scripts_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      let sid = register_script(parts[1])
+      for cp in lo..<=hi {
+        script_prop[cp] = sid
+      }
+    }
+  }
+
+  // Build Script alias map from PropertyValueAliases.txt for ScriptExtensions.txt
+  // and complete Script::iso15924 mapping.
+  let sc_short_to_id : Map[String, Int] = Map([])
+  let sc_id_to_short : Array[String] = Array::make(script_names.length(), "Zzzz")
+  for line_v in pva_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 3 && parts[0] == "sc" {
+      let short_name = parts[1]
+      let long_name = parts[2]
+      match script_raw_to_id.get(long_name) {
+        Some(id) => {
+          sc_short_to_id[short_name] = id
+          sc_id_to_short[id] = short_name
+        }
+        None => ()
+      }
+    }
+  }
+  match script_raw_to_id.get("Unknown") {
+    Some(id) => sc_id_to_short[id] = "Zzzz"
+    None => ()
+  }
+  match script_raw_to_id.get("Common") {
+    Some(id) => sc_id_to_short[id] = "Zyyy"
+    None => ()
+  }
+  match script_raw_to_id.get("Inherited") {
+    Some(id) => sc_id_to_short[id] = "Zinh"
+    None => ()
+  }
+  // Parse ScriptExtensions.txt
+  let scx_src = read_text(ucd_dir + "/ScriptExtensions.txt")
+  let scx_entries : Array[(Int, Int, Array[Int])] = []
+  for line_v in scx_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      let sids : Array[Int] = []
+      for tok in parts[1].split(" ") {
+        let t = tok.trim().to_owned()
+        if t.length() > 0 {
+          match sc_short_to_id.get(t) {
+            Some(id) => sids.push(id)
+            None => fail("unknown scx short alias: \{t}")
+          }
+        }
+      }
+      scx_entries.push((lo, hi, sids))
+    }
+  }
+  scx_entries.sort_by(fn(a, b) { a.0 - b.0 })
+
+  // Parse auxiliary break property files
+  let gbp_src = read_text(ucd_dir + "/auxiliary/GraphemeBreakProperty.txt")
+  for line_v in gbp_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      let v = index_of_name(gbp_names, parts[1])
+      for cp in lo..<=hi {
+        gbp[cp] = v
+      }
+    }
+  }
+  let wbp_src = read_text(ucd_dir + "/auxiliary/WordBreakProperty.txt")
+  for line_v in wbp_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      let v = index_of_name(wbp_names, parts[1])
+      for cp in lo..<=hi {
+        wbp[cp] = v
+      }
+    }
+  }
+  let sbp_src = read_text(ucd_dir + "/auxiliary/SentenceBreakProperty.txt")
+  for line_v in sbp_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      let v = index_of_name(sbp_names, parts[1])
+      for cp in lo..<=hi {
+        sbp[cp] = v
+      }
+    }
+  }
+
+  // Parse VerticalOrientation.txt (UAX #50)
+  let vo_src = read_text(ucd_dir + "/VerticalOrientation.txt")
+  for line_v in vo_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      let v = index_of_name(vo_names, parts[1])
+      for cp in lo..<=hi {
+        vo[cp] = v
+      }
+    }
+  }
+
+  // Parse LineBreak.txt
+  let lb_src = read_text(ucd_dir + "/LineBreak.txt")
+  for line_v in lb_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      let v = index_of_name(lb_names, parts[1])
+      for cp in lo..<=hi {
+        lb[cp] = v
+      }
+    }
+  }
+
+  // Parse DerivedNormalizationProps.txt
+  let dnp_src = read_text(ucd_dir + "/DerivedNormalizationProps.txt")
+  for line_v in dnp_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 2 {
+      let (lo, hi) = parse_cp_range(parts[0])
+      match parts[1] {
+        "NFD_QC" =>
+          if parts.length() >= 3 && parts[2] == "N" {
+            for cp in lo..<=hi {
+              norm_qc[cp] = norm_qc[cp] | 1
+            }
+          }
+        "NFKD_QC" =>
+          if parts.length() >= 3 && parts[2] == "N" {
+            for cp in lo..<=hi {
+              norm_qc[cp] = norm_qc[cp] | 2
+            }
+          }
+        "NFC_QC" =>
+          if parts.length() >= 3 {
+            let v = if parts[2] == "N" { 1 } else if parts[2] == "M" { 2 } else { 0 }
+            for cp in lo..<=hi {
+              norm_qc[cp] = (norm_qc[cp] & (0xFF ^ (3 << 2))) | (v << 2)
+            }
+          }
+        "NFKC_QC" =>
+          if parts.length() >= 3 {
+            let v = if parts[2] == "N" { 1 } else if parts[2] == "M" { 2 } else { 0 }
+            for cp in lo..<=hi {
+              norm_qc[cp] = (norm_qc[cp] & (0xFF ^ (3 << 4))) | (v << 4)
+            }
+          }
+        "Full_Composition_Exclusion" =>
+          for cp in lo..<=hi {
+            norm_qc[cp] = norm_qc[cp] | (1 << 6)
+          }
+        _ => ()
+      }
+    }
+  }
+
+  // Build canonical composition table (2-cp canonical decompositions not excluded)
+  let comp_entries : Array[(UInt64, Int)] = []
+  for entry in canon_decomp {
+    let (cp, seq) = entry
+    if seq.length() == 2 && (norm_qc[cp] & (1 << 6)) == 0 {
+      let key = (seq[0].to_uint64() << 21) | seq[1].to_uint64()
+      comp_entries.push((key, cp))
+    }
+  }
+  comp_entries.sort_by(fn(a, b) {
+    if a.0 < b.0 {
+      -1
+    } else if a.0 > b.0 {
+      1
+    } else {
+      0
+    }
+  })
+
+  // Parse CaseFolding.txt
+  let cf_src = read_text(ucd_dir + "/CaseFolding.txt")
+  for line_v in cf_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    if parts.length() >= 3 {
+      let cp = parse_hex(parts[0])
+      let status = parts[1]
+      let seq = parse_cp_seq(parts[2])
+      if status == "C" {
+        fold_full.push((cp, seq))
+        if seq.length() == 1 {
+          fold_simple.push((cp, seq[0]))
+        }
+      } else if status == "F" {
+        fold_full.push((cp, seq))
+      } else if status == "S" && seq.length() == 1 {
+        fold_simple.push((cp, seq[0]))
+      }
+    }
+  }
+  fold_full.sort_by(fn(a, b) { a.0 - b.0 })
+  fold_simple.sort_by(fn(a, b) { a.0 - b.0 })
+
+  // Parse unconditional SpecialCasing.txt entries
+  let sc_src = read_text(ucd_dir + "/SpecialCasing.txt")
+  for line_v in sc_src.split("\n") {
+    let line = strip_comment(line_v)
+    if line.length() == 0 {
+      continue
+    }
+    let parts = split_semicolon(line)
+    // Unconditional entries have empty condition field (parts[4] == "")
+    if parts.length() >= 5 && parts[4].length() > 0 {
+      continue
+    }
+    if parts.length() >= 4 {
+      let cp = parse_hex(parts[0])
+      let lo = parse_cp_seq(parts[1])
+      let ti = parse_cp_seq(parts[2])
+      let up = parse_cp_seq(parts[3])
+      if lo.length() > 1 || (lo.length() == 1 && lo[0] != cp) {
+        lower_full.push((cp, lo))
+      }
+      if ti.length() > 1 || (ti.length() == 1 && ti[0] != cp) {
+        title_full.push((cp, ti))
+      }
+      if up.length() > 1 || (up.length() == 1 && up[0] != cp) {
+        upper_full.push((cp, up))
+      }
+    }
+  }
+  lower_full.sort_by(fn(a, b) { a.0 - b.0 })
+  title_full.sort_by(fn(a, b) { a.0 - b.0 })
+  upper_full.sort_by(fn(a, b) { a.0 - b.0 })
+
+  // -------------------------------------------------------------------------
+  // Emit unicode/ucd/tables.mbt
+  // -------------------------------------------------------------------------
+  let script_enum_names : Array[String] = script_names.map(to_pascal_case)
+  let ucd_sb = StringBuilder()
+  ucd_sb.write_string("// Generated by scripts/gen_ucd.mbtx from Unicode 18.0.0 UCD + UTR #25 rev. 17. Do not edit.\n\n")
+  emit_join_bytes_fn(ucd_sb)
+  emit_enum(ucd_sb, "GeneralCategory", gc_names)
+  emit_enum(ucd_sb, "BidiClass", bc_names)
+  emit_enum(ucd_sb, "EastAsianWidth", eaw_names)
+  emit_enum(ucd_sb, "JoiningType", jt_names)
+  emit_enum(ucd_sb, "IndicConjunctBreak", incb_names)
+  emit_enum(ucd_sb, "VerticalOrientation", vo_names)
+  emit_enum(ucd_sb, "DecompositionType", dt_names)
+  emit_enum(ucd_sb, "NumericType", nt_names)
+  // UTR #25 MathClass enum (15 classes; 0 in trie means None)
+  ucd_sb.write_string("///|\n")
+  ucd_sb.write_string("/// UTR #25 mathematical character classification.\n")
+  ucd_sb.write_string("#derive(Eq, Hash, @debug.Debug)\n")
+  ucd_sb.write_string("pub(all) enum MathClass {\n")
+  for v in mc_names {
+    ucd_sb.write_string("  ")
+    ucd_sb.write_string(v)
+    ucd_sb.write_string("\n")
+  }
+  ucd_sb.write_string("}\n\n")
+  ucd_sb.write_string("///|\n")
+  ucd_sb.write_string("pub fn MathClass::from_code(code : Int32) -> MathClass? {\n")
+  ucd_sb.write_string("  match code {\n")
+  for i, v in mc_names {
+    ucd_sb.write_string("    ")
+    ucd_sb.write_string((i + 1).to_string())
+    ucd_sb.write_string(" => Some(")
+    ucd_sb.write_string(v)
+    ucd_sb.write_string(")\n")
+  }
+  ucd_sb.write_string("    _ => None\n")
+  ucd_sb.write_string("  }\n")
+  ucd_sb.write_string("}\n\n")
+  ucd_sb.write_string("///|\n")
+  ucd_sb.write_string("pub fn MathClass::to_code(self : MathClass) -> Int32 {\n")
+  ucd_sb.write_string("  match self {\n")
+  for i, v in mc_names {
+    ucd_sb.write_string("    ")
+    ucd_sb.write_string(v)
+    ucd_sb.write_string(" => ")
+    ucd_sb.write_string((i + 1).to_string())
+    ucd_sb.write_string("\n")
+  }
+  ucd_sb.write_string("  }\n")
+  ucd_sb.write_string("}\n\n")
+  ucd_sb.write_string("///|\n")
+  ucd_sb.write_string("/// Returns the single-letter UTR #25 code (`\"N\"`, `\"A\"`, `\"B\"`, ...).\n")
+  ucd_sb.write_string("pub fn MathClass::short_name(self : MathClass) -> String {\n")
+  ucd_sb.write_string("  match self {\n")
+  for i, v in mc_names {
+    ucd_sb.write_string("    ")
+    ucd_sb.write_string(v)
+    ucd_sb.write_string(" => \"")
+    ucd_sb.write_string(mc_short_names[i])
+    ucd_sb.write_string("\"\n")
+  }
+  ucd_sb.write_string("  }\n")
+  ucd_sb.write_string("}\n\n")
+  ucd_sb.write_string("///|\n")
+  ucd_sb.write_string("/// Parses a single-letter UTR #25 math class code.\n")
+  ucd_sb.write_string("pub fn MathClass::from_short_name(s : StringView) -> MathClass? {\n")
+  ucd_sb.write_string("  match s {\n")
+  for i, v in mc_names {
+    ucd_sb.write_string("    \"")
+    ucd_sb.write_string(mc_short_names[i])
+    ucd_sb.write_string("\" => Some(")
+    ucd_sb.write_string(v)
+    ucd_sb.write_string(")\n")
+  }
+  ucd_sb.write_string("    _ => None\n")
+  ucd_sb.write_string("  }\n")
+  ucd_sb.write_string("}\n\n")
+  emit_enum(ucd_sb, "Script", script_enum_names)
+  ucd_sb.write_string("///|\n")
+  ucd_sb.write_string("/// Returns the ISO 15924 four-letter script tag for `self`.\n")
+  ucd_sb.write_string("pub fn Script::iso15924(self : Script) -> String {\n")
+  ucd_sb.write_string("  match self {\n")
+  for i, sname in script_enum_names {
+    ucd_sb.write_string("    ")
+    ucd_sb.write_string(sname)
+    ucd_sb.write_string(" => \"")
+    ucd_sb.write_string(sc_id_to_short[i])
+    ucd_sb.write_string("\"\n")
+  }
+  ucd_sb.write_string("  }\n")
+  ucd_sb.write_string("}\n\n")
+  emit_byte_trie(ucd_sb, "gc", gc)
+  emit_byte_trie(ucd_sb, "ccc", ccc)
+  emit_byte_trie(ucd_sb, "bc", bc)
+  emit_byte_trie(ucd_sb, "eaw", eaw)
+  emit_byte_trie(ucd_sb, "jt", jt)
+  emit_byte_trie(ucd_sb, "vo", vo)
+  emit_byte_trie(ucd_sb, "script", script_prop)
+  emit_u16_trie(ucd_sb, "flags", flags)
+  emit_u16_trie(ucd_sb, "flags2", flags2)
+  emit_byte_trie(ucd_sb, "mc", mc)
+  emit_byte_trie(ucd_sb, "dt", dt)
+  emit_byte_trie(ucd_sb, "num", num)
+  emit_byte_trie(ucd_sb, "age", age)
+
+  // Unicode Age lookup table (1-based index into age_major / age_minor)
+  let age_major : Array[Int] = [0]
+  let age_minor : Array[Int] = [0]
+  for pair in age_vers {
+    age_major.push(pair.0)
+    age_minor.push(pair.1)
+  }
+  emit_int_array(ucd_sb, "age_major", age_major)
+  emit_int_array(ucd_sb, "age_minor", age_minor)
+
+  // Sparse Unicode Blocks (Blocks.txt)
+  let block_lo : Array[Int] = []
+  let block_hi : Array[Int] = []
+  let block_names : Array[String] = []
+  for b in block_entries {
+    block_lo.push(b.0)
+    block_hi.push(b.1)
+    block_names.push(b.2)
+  }
+  emit_int_array(ucd_sb, "block_lo", block_lo)
+  emit_int_array(ucd_sb, "block_hi", block_hi)
+  emit_string_array(ucd_sb, "block_names", block_names)
+
+  // Sparse Bidi brackets (bracket type lives in flags bits 9..10)
+  emit_int_array(ucd_sb, "bracket_cp", bracket_cp)
+  emit_int_array(ucd_sb, "bracket_pair", bracket_pair)
+
+  // Sparse Bidi mirroring
+  emit_int_array(ucd_sb, "mirror_cp", mirror_cp)
+  emit_int_array(ucd_sb, "mirror_dst", mirror_dst)
+
+  // Sparse Script_Extensions ranges
+  let scx_lo : Array[Int] = []
+  let scx_hi : Array[Int] = []
+  let scx_off : Array[Int] = []
+  let scx_len : Array[Int] = []
+  let scx_vals : Array[Int] = []
+  for e in scx_entries {
+    scx_lo.push(e.0)
+    scx_hi.push(e.1)
+    scx_off.push(scx_vals.length())
+    scx_len.push(e.2.length())
+    for s in e.2 {
+      scx_vals.push(s)
+    }
+  }
+  emit_int_array(ucd_sb, "scx_lo", scx_lo)
+  emit_int_array(ucd_sb, "scx_hi", scx_hi)
+  emit_int_array(ucd_sb, "scx_off", scx_off)
+  emit_bytes_const(ucd_sb, "scx_len", scx_len)
+  emit_bytes_const(ucd_sb, "scx_vals", scx_vals)
+  write_text(out_root + "/ucd/tables.mbt", ucd_sb.to_string())
+
+  // -------------------------------------------------------------------------
+  // Emit unicode/segment/tables.mbt
+  // -------------------------------------------------------------------------
+  let seg_sb = StringBuilder()
+  seg_sb.write_string("// Generated by scripts/gen_ucd.mbtx from Unicode 18.0.0 UCD. Do not edit.\n\n")
+  emit_join_bytes_fn(seg_sb)
+  emit_enum(seg_sb, "GraphemeBreakProperty", gbp_names)
+  emit_enum(seg_sb, "WordBreakProperty", wbp_names)
+  emit_enum(seg_sb, "SentenceBreakProperty", sbp_names)
+  emit_byte_trie(seg_sb, "gbp", gbp)
+  emit_byte_trie(seg_sb, "wbp", wbp)
+  emit_byte_trie(seg_sb, "sbp", sbp)
+  write_text(out_root + "/segment/tables.mbt", seg_sb.to_string())
+
+  // -------------------------------------------------------------------------
+  // Emit unicode/linebreak/tables.mbt
+  // -------------------------------------------------------------------------
+  let lb_sb = StringBuilder()
+  lb_sb.write_string("// Generated by scripts/gen_ucd.mbtx from Unicode 18.0.0 UCD. Do not edit.\n\n")
+  emit_join_bytes_fn(lb_sb)
+  emit_enum(lb_sb, "LineBreakClass", lb_names)
+  emit_byte_trie(lb_sb, "lb", lb)
+  write_text(out_root + "/linebreak/tables.mbt", lb_sb.to_string())
+
+  // -------------------------------------------------------------------------
+  // Emit unicode/norm/tables.mbt
+  // -------------------------------------------------------------------------
+  let norm_sb = StringBuilder()
+  norm_sb.write_string("// Generated by scripts/gen_ucd.mbtx from Unicode 18.0.0 UCD. Do not edit.\n\n")
+  emit_join_bytes_fn(norm_sb)
+  emit_byte_trie(norm_sb, "norm_qc", norm_qc)
+
+  let c_cp : Array[Int] = []
+  let c_off : Array[Int] = []
+  let c_len : Array[Int] = []
+  let c_data : Array[Int] = []
+  for e in canon_decomp {
+    c_cp.push(e.0)
+    c_off.push(c_data.length())
+    c_len.push(e.1.length())
+    for v in e.1 {
+      c_data.push(v)
+    }
+  }
+  emit_int_array(norm_sb, "canon_cp", c_cp)
+  emit_int_array(norm_sb, "canon_off", c_off)
+  emit_bytes_const(norm_sb, "canon_len", c_len)
+  emit_int_array(norm_sb, "canon_data", c_data)
+
+  let k_cp : Array[Int] = []
+  let k_off : Array[Int] = []
+  let k_len : Array[Int] = []
+  let k_data : Array[Int] = []
+  for e in compat_decomp {
+    k_cp.push(e.0)
+    k_off.push(k_data.length())
+    k_len.push(e.1.length())
+    for v in e.1 {
+      k_data.push(v)
+    }
+  }
+  emit_int_array(norm_sb, "compat_cp", k_cp)
+  emit_int_array(norm_sb, "compat_off", k_off)
+  emit_bytes_const(norm_sb, "compat_len", k_len)
+  emit_int_array(norm_sb, "compat_data", k_data)
+
+  let comp_keys : Array[UInt64] = []
+  let comp_vals : Array[Int] = []
+  for e in comp_entries {
+    comp_keys.push(e.0)
+    comp_vals.push(e.1)
+  }
+  emit_uint64_array(norm_sb, "comp_keys", comp_keys)
+  emit_int_array(norm_sb, "comp_vals", comp_vals)
+  write_text(out_root + "/norm/tables.mbt", norm_sb.to_string())
+
+  // -------------------------------------------------------------------------
+  // Emit unicode/case/tables.mbt
+  // -------------------------------------------------------------------------
+  let case_sb = StringBuilder()
+  case_sb.write_string("// Generated by scripts/gen_ucd.mbtx from Unicode 18.0.0 UCD. Do not edit.\n\n")
+  emit_join_bytes_fn(case_sb)
+  let ls_cp : Array[Int] = []
+  let ls_dst : Array[Int] = []
+  for e in lower_simple {
+    ls_cp.push(e.0)
+    ls_dst.push(e.1)
+  }
+  let us_cp : Array[Int] = []
+  let us_dst : Array[Int] = []
+  for e in upper_simple {
+    us_cp.push(e.0)
+    us_dst.push(e.1)
+  }
+  let ts_cp : Array[Int] = []
+  let ts_dst : Array[Int] = []
+  for e in title_simple {
+    ts_cp.push(e.0)
+    ts_dst.push(e.1)
+  }
+  let fs_cp : Array[Int] = []
+  let fs_dst : Array[Int] = []
+  for e in fold_simple {
+    fs_cp.push(e.0)
+    fs_dst.push(e.1)
+  }
+  emit_int_array(case_sb, "lower_simple_cp", ls_cp)
+  emit_int_array(case_sb, "lower_simple_dst", ls_dst)
+  emit_int_array(case_sb, "upper_simple_cp", us_cp)
+  emit_int_array(case_sb, "upper_simple_dst", us_dst)
+  emit_int_array(case_sb, "title_simple_cp", ts_cp)
+  emit_int_array(case_sb, "title_simple_dst", ts_dst)
+  emit_int_array(case_sb, "fold_simple_cp", fs_cp)
+  emit_int_array(case_sb, "fold_simple_dst", fs_dst)
+
+  fn emit_seq_table(
+    sb : StringBuilder,
+    prefix : String,
+    entries : Array[(Int, Array[Int])],
+  ) -> Unit {
+    let cp : Array[Int] = []
+    let off : Array[Int] = []
+    let len : Array[Int] = []
+    let data : Array[Int] = []
+    for e in entries {
+      cp.push(e.0)
+      off.push(data.length())
+      len.push(e.1.length())
+      for v in e.1 {
+        data.push(v)
+      }
+    }
+    emit_int_array(sb, prefix + "_cp", cp)
+    emit_int_array(sb, prefix + "_off", off)
+    emit_bytes_const(sb, prefix + "_len", len)
+    emit_int_array(sb, prefix + "_data", data)
+  }
+  emit_seq_table(case_sb, "lower_full", lower_full)
+  emit_seq_table(case_sb, "title_full", title_full)
+  emit_seq_table(case_sb, "upper_full", upper_full)
+  emit_seq_table(case_sb, "fold_full", fold_full)
+  write_text(out_root + "/case/tables.mbt", case_sb.to_string())
+
+  println(
+    "Generated Unicode 18.0.0 tables: scripts=\{script_names.length()}, canon=\{canon_decomp.length()}, compat=\{compat_decomp.length()}, comp=\{comp_entries.length()}, brackets=\{bracket_cp.length()}, mirrors=\{mirror_cp.length()}, scx=\{scx_entries.length()}",
+  )
+}

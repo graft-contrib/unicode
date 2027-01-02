@@ -1,0 +1,282 @@
+// Generated file, DON'T EDIT IT
+package "graft-contrib/unicode"
+
+import {
+  "graft-contrib/unicode/bidi",
+  "graft-contrib/unicode/case",
+  "graft-contrib/unicode/ident",
+  "graft-contrib/unicode/linebreak",
+  "graft-contrib/unicode/math",
+  "graft-contrib/unicode/norm",
+  "graft-contrib/unicode/segment",
+  "graft-contrib/unicode/ucd",
+  "graft-contrib/unicode/width",
+}
+
+// Values
+pub fn accent_to_combining(Char) -> Char?
+
+pub fn accent_to_spacing(Char) -> Char?
+
+pub fn base_math_char(Char) -> Char
+
+pub fn bidi_class(Char) -> @ucd.BidiClass
+
+pub fn bidi_mirroring_glyph(Char) -> Char?
+
+pub fn bidi_paired_bracket(Char) -> Char?
+
+pub fn block(Char) -> String?
+
+pub fn canonical_decomposition(Char) -> Array[Char]?
+
+pub fn caseless_eq(StringView, StringView) -> Bool
+
+pub fn char_width(Char, ambiguous? : @width.AmbiguousWidth) -> Int32
+
+pub fn combining_class(Char) -> Int32
+
+pub fn compose_char_pair(Char, Char) -> Char?
+
+pub fn decimal_digit(Char) -> Int32?
+
+pub fn decompose_accented(Char, dotless? : Bool) -> (Char, Array[Char])?
+
+pub fn decomposition_type(Char) -> @ucd.DecompositionType
+
+pub fn digit_value(Char) -> Int32?
+
+pub fn east_asian_width(Char) -> @ucd.EastAsianWidth
+
+pub fn find_bidi_controls(StringView) -> Array[(Int32, Char)]
+
+pub fn from_dotless(Char) -> Char?
+
+pub fn from_math_styled(Char) -> (Char, @math.MathVariant)?
+
+pub fn general_category(Char) -> @ucd.GeneralCategory
+
+pub fn grapheme_boundaries(StringView) -> Array[Int32]
+
+pub fn grapheme_neighbors_window(ArrayView[Int32], Int32, Bool, Bool) -> (Int32, Int32, Bool)?
+
+pub fn grapheme_width(StringView, ambiguous? : @width.AmbiguousWidth, clamp_max? : Int32) -> Int32
+
+pub fn graphemes(StringView) -> Array[StringView]
+
+pub fn indic_conjunct_break(Char) -> @ucd.IndicConjunctBreak
+
+pub fn is_alphabetic(Char) -> Bool
+
+pub fn is_ascii_hex_digit(Char) -> Bool
+
+pub fn is_bidi_control(Char) -> Bool
+
+pub fn is_case_ignorable(Char) -> Bool
+
+pub fn is_cased(Char) -> Bool
+
+pub fn is_dash(Char) -> Bool
+
+pub fn is_default_ignorable(Char) -> Bool
+
+pub fn is_deprecated(Char) -> Bool
+
+pub fn is_diacritic(Char) -> Bool
+
+pub fn is_emoji(Char) -> Bool
+
+pub fn is_emoji_presentation(Char) -> Bool
+
+pub fn is_extended_pictographic(Char) -> Bool
+
+pub fn is_grapheme_boundary(StringView, Int32) -> Bool
+
+pub fn is_hex_digit(Char) -> Bool
+
+pub fn is_id_continue(Char) -> Bool
+
+pub fn is_id_start(Char) -> Bool
+
+pub fn is_join_control(Char) -> Bool
+
+pub fn is_lowercase(Char) -> Bool
+
+pub fn is_math(Char) -> Bool
+
+pub fn is_nfc(StringView) -> Bool
+
+pub fn is_nfd(StringView) -> Bool
+
+pub fn is_nfkc(StringView) -> Bool
+
+pub fn is_nfkd(StringView) -> Bool
+
+pub fn is_noncharacter(Char) -> Bool
+
+pub fn is_pattern_syntax(Char) -> Bool
+
+pub fn is_pattern_white_space(Char) -> Bool
+
+pub fn is_pure_ltr_str(StringView) -> Bool
+
+pub fn is_quotation_mark(Char) -> Bool
+
+pub fn is_soft_dotted(Char) -> Bool
+
+pub fn is_trojan_source_safe(StringView) -> Bool
+
+pub fn is_uppercase(Char) -> Bool
+
+pub fn is_valid_id(StringView) -> Bool
+
+pub fn is_valid_identifier(StringView, profile? : @ident.IdentifierProfile) -> Bool
+
+pub fn is_valid_xid(StringView) -> Bool
+
+pub fn is_variation_selector(Char) -> Bool
+
+pub fn is_white_space(Char) -> Bool
+
+pub fn is_xid_continue(Char) -> Bool
+
+pub fn is_xid_start(Char) -> Bool
+
+pub fn joining_type(Char) -> @ucd.JoiningType
+
+pub fn line_breaks(StringView, options? : @linebreak.LineBreakOptions) -> Array[(Int32, @linebreak.BreakKind)]
+
+pub fn line_breaks_with_sa_breaker(StringView, options? : @linebreak.LineBreakOptions, (ArrayView[Int32], Int32, Int32) -> Array[Int32]) -> Array[(Int32, @linebreak.BreakKind)]
+
+pub fn math_class(Char) -> @ucd.MathClass?
+
+pub fn math_mirror(Char) -> Char?
+
+pub fn math_paired_delimiter(Char) -> Char?
+
+pub fn mirror_if_rtl(Char, Int32) -> Char
+
+pub fn next_grapheme_boundary(StringView, Int32) -> Int32?
+
+pub fn next_word_boundary(StringView, Int32) -> Int32?
+
+pub fn nfc(StringView) -> String
+
+pub fn nfd(StringView) -> String
+
+pub fn nfkc(StringView) -> String
+
+pub fn nfkd(StringView) -> String
+
+pub fn numeric_type(Char) -> @ucd.NumericType
+
+pub fn prev_grapheme_boundary(StringView, Int32) -> Int32?
+
+pub fn prev_word_boundary(StringView, Int32) -> Int32?
+
+pub fn resolve_paragraph(StringView, base_dir? : @bidi.BaseDirection) -> @bidi.ParagraphBidi
+
+pub fn resolve_scripts(StringView) -> Array[@ucd.Script]
+
+pub fn restyle_math_char(Char, @math.MathVariant) -> Char?
+
+pub fn script(Char) -> @ucd.Script
+
+pub fn script_extensions(Char) -> Array[@ucd.Script]
+
+pub fn script_runs(StringView) -> Array[(Int32, Int32, @ucd.Script)]
+
+pub fn sentence_boundaries(StringView) -> Array[Int32]
+
+pub fn sentences(StringView) -> Array[StringView]
+
+pub fn str_width(StringView, ambiguous? : @width.AmbiguousWidth, clamp_max? : Int32) -> Int32
+
+pub fn stream_safe(StringView) -> String
+
+pub fn to_casefold(StringView, locale? : @case.CaseLocale) -> String
+
+pub fn to_casefold_simple(StringView) -> String
+
+pub fn to_dotless(Char) -> Char?
+
+pub fn to_lowercase(StringView, locale? : @case.CaseLocale) -> String
+
+pub fn to_math_styled(Char, @math.MathVariant) -> Char?
+
+pub fn to_math_styled_str(StringView, @math.MathVariant) -> String
+
+pub fn to_titlecase(StringView, locale? : @case.CaseLocale) -> String
+
+pub fn to_uppercase(StringView, locale? : @case.CaseLocale) -> String
+
+pub fn unicode_age(Char) -> @ucd.UnicodeAge?
+
+pub fn vertical_orientation(Char) -> @ucd.VerticalOrientation
+
+pub fn word_boundaries(StringView) -> Array[Int32]
+
+pub fn words(StringView) -> Array[StringView]
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+pub using @width {type AmbiguousWidth}
+
+pub using @bidi {type BaseDirection}
+
+pub using @ucd {type BidiBracketType}
+
+pub using @ucd {type BidiClass}
+
+pub using @linebreak {type BreakKind}
+
+pub using @case {type CaseLocale}
+
+pub using @ucd {type DecompositionType}
+
+pub using @ucd {type EastAsianWidth}
+
+pub using @ucd {type GeneralCategory}
+
+pub using @segment {type GraphemeIter}
+
+pub using @ident {type IdentifierProfile}
+
+pub using @ucd {type IndicConjunctBreak}
+
+pub using @ucd {type JoiningType}
+
+pub using @linebreak {type LineBreakIter}
+
+pub using @linebreak {type LineBreakOptions}
+
+pub using @linebreak {type LineBreakStrictness}
+
+pub using @ucd {type MathClass}
+
+pub using @math {type MathVariant}
+
+pub using @ucd {type NumericType}
+
+pub using @bidi {type ParagraphBidi}
+
+pub using @norm {type QuickCheck}
+
+pub using @ucd {type Script}
+
+pub using @segment {type SentenceIter}
+
+pub using @ucd {type UnicodeAge}
+
+pub using @ucd {type VerticalOrientation}
+
+pub using @bidi {type VisualRun}
+
+pub using @linebreak {type WordBreak}
+
+pub using @segment {type WordIter}
+
+// Traits

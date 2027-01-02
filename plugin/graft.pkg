@@ -1,0 +1,16 @@
+macro = true
+uses {
+  "graft-lang/std/elab",
+  "graft-lang/std/elab/schema",
+}
+
+uses {
+  "graft-contrib/unicode/norm",
+  "graft-contrib/unicode/ucd",
+  "graft-contrib/unicode/width",
+  "graft-lang/std/elab",
+} for "wbtest"
+
+uses {
+  "graft-lang/std/elab",
+} for "test"

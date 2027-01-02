@@ -1,0 +1,17 @@
+import {
+  "graft-contrib/unicode/ucd",
+  "graft-contrib/unicode/linebreak",
+}
+
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+} for "test"
+
+pkgtype(kind: "library")
+
+warnings = "-unused_package"
+
+options(
+  targets: { "dict_native_test.mbt": [ "native" ] },
+)

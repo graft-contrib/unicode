@@ -1,0 +1,566 @@
+///|
+/// Compile-time Unicode 18.0.0 macro plugin (`graft/vm`) for `graft-contrib/unicode`:
+/// - `#graft.term_elab("ascii")`: compile-time pure ASCII validation -> `@text.NormStr[@text.Ascii]`
+/// - `#graft.term_elab("nfc")`: compile-time NFC normalization -> `@text.NormStr[@text.Nfc]`
+/// - `#graft.term_elab("nfkc")`: compile-time NFKC normalization -> `@text.NormStr[@text.Nfkc]`
+/// - `#graft.term_elab("safe_str")`: compile-time UTS #39 / Trojan Source BiDi spoofing audit -> `String`
+/// - `#graft.term_elab("char_class")`: compile-time ASCII dual-`UInt64` bitmask + minimal `@ucd` predicate
+/// - `#graft.term_elab("width_const")`: compile-time UAX #29/UAX #11 display width folding -> `Int32`
+
+///|
+const UNICODE_TEXT_PKG : String = "graft-contrib/unicode/text"
+
+///|
+const UNICODE_UCD_PKG : String = "graft-contrib/unicode/ucd"
+
+///|
+fn macro_alias_or_default(macro_alias : String) -> String {
+  if macro_alias.is_empty() {
+    "unicode"
+  } else {
+    macro_alias
+  }
+}
+
+///|
+fn resolve_ucd_target(pkg_name : String, explicit~ : String = "") -> UcdTarget {
+  let trimmed = explicit.trim().to_owned()
+  if !trimmed.is_empty() {
+    let mut s = trimmed
+    if s.has_prefix("@") {
+      s = s.clamped_view(start=1, end=s.length()).to_owned()
+    }
+    if s.has_suffix(".") {
+      s = s.clamped_view(start=0, end=s.length() - 1).to_owned()
+    }
+    if s.is_empty() {
+      Bare
+    } else if s.contains("/") { Canonical(s) } else { ExplicitAlias(s) }
+  } else if pkg_name == UNICODE_UCD_PKG {
+    Bare
+  } else {
+    Canonical(UNICODE_UCD_PKG)
+  }
+}
+
+///|
+fn norm_str_ty(pkg_name : String, marker : String) -> @elab.Ty {
+  let pkg = if pkg_name == UNICODE_TEXT_PKG { "" } else { UNICODE_TEXT_PKG }
+  Named({ pkg, name: "NormStr", }, [Named({ pkg, name: marker, }, [])])
+}
+
+///|
+fn emit_norm_str_ctor(
+  pkg_name : String,
+  ctor_name : String,
+  value : String,
+) -> @elab.Quote {
+  let norm_id = if pkg_name == UNICODE_TEXT_PKG {
+    @elab.Ident::raw("NormStr")
+  } else {
+    @elab.Ident::pkg(UNICODE_TEXT_PKG, "NormStr")
+  }
+  let ctor_id = @elab.Ident::raw(ctor_name)
+  let lit = @elab.Lit::str(value)
+  @graft.quote! { $norm_id::$ctor_id($lit) }
+}
+
+///|
+fn tag_subspan(
+  parts : Array[@elab.TextPart],
+  fallback : @elab.Span,
+  start : Int,
+  end : Int,
+) -> @elab.Span {
+  if parts.length() == 1 {
+    parts[0].span_of(start, end)
+  } else {
+    fallback.subspan(start, end)
+  }
+}
+
+///|
+fn collect_string_tag_tokens(
+  s : String,
+  parts : Array[@elab.TextPart],
+  fallback : @elab.Span,
+) -> Array[@elab.SemanticToken] {
+  let out : Array[@elab.SemanticToken] = []
+  let len = s.length()
+  let mut i = 0
+  while i < len {
+    let (cp, next_i) = decode_scalar_at(s, i)
+    let sp = tag_subspan(parts, fallback, i, next_i)
+    if classify_bidi_control(cp) is Some(_) {
+      out.push(@elab.SemanticToken::keyword(sp, modifiers=["deprecated"]))
+    } else if eval_ccc(cp) > 0 {
+      out.push(@elab.SemanticToken::operator(sp))
+    } else if cp > 0x7F {
+      out.push(@elab.SemanticToken::string(sp))
+    }
+    i = next_i
+  }
+  out
+}
+
+///|
+fn collect_string_offset_tokens(
+  s : String,
+  base_span : @elab.Span,
+  base_off : Int,
+) -> Array[@elab.SemanticToken] {
+  let out : Array[@elab.SemanticToken] = []
+  let len = s.length()
+  let mut i = 0
+  while i < len {
+    let (cp, next_i) = decode_scalar_at(s, i)
+    let sp = base_span.subspan(base_off + i, base_off + next_i)
+    if classify_bidi_control(cp) is Some(_) {
+      out.push(@elab.SemanticToken::keyword(sp, modifiers=["deprecated"]))
+    } else if eval_ccc(cp) > 0 {
+      out.push(@elab.SemanticToken::operator(sp))
+    } else if cp > 0x7F {
+      out.push(@elab.SemanticToken::string(sp))
+    }
+    i = next_i
+  }
+  out
+}
+
+///|
+fn format_bidi_finding_msg(f : BidiSpoofFinding) -> String {
+  let bal = if f.unbalanced { " [unbalanced]" } else { "" }
+  "Trojan Source BiDi spoofing control \{format_code_point(f.code_point)} (\{f.abbr}, \{f.label})\{bal} at UTF-16 offset \{f.offset}"
+}
+
+///|
+fn first_string_arg_offset(raw_body : String) -> Int {
+  match @elab.first_quoted_arg_span(raw_body) {
+    Some(sl) => sl.start
+    None => {
+      let len = raw_body.length()
+      let mut i = 0
+      while i < len {
+        if raw_body.code_unit_at(i).to_int() == 0x22 {
+          return i + 1
+        }
+        i += 1
+      }
+      0
+    }
+  }
+}
+
+///|
+/// Validates a static string literal as pure ASCII (`0x00..0x7F`) at compile time
+/// and emits a zero-check `@text.NormStr[@text.Ascii]` value.
+#graft.term_elab("ascii")
+pub fn macro_ascii(
+  ctx : @elab.TermCtx,
+  site : @elab.TermSite,
+) -> @elab.TermOut raise @elab.ElabFail {
+  guard site is Tag(macro_alias~, name~, delim~, parts~, splices~, span~) else {
+    ctx.fail(
+      "unicode: ascii must be used as a tagged string literal",
+      span=site.span(),
+    )
+  }
+  let alias_name = macro_alias_or_default(macro_alias)
+  let s = match decode_tag_literal(alias_name, name, delim, parts, splices) {
+    Ok(v) => v
+    Err(msg) => ctx.fail(msg, span~)
+  }
+  if first_non_ascii(s) is Some((start, end, cp)) {
+    let msg = "unicode: @\{alias_name}.ascii rejected non-ASCII scalar \{format_code_point(cp)} at UTF-16 offset \{start}"
+    raise @elab.ElabFail::Failed(
+      @elab.Diag::error(msg, span=tag_subspan(parts, span, start, end)),
+    )
+  }
+  let q = emit_norm_str_ctor(ctx.pkg_name(), "unsafe_from_verified_ascii", s)
+  if s.length() > 0 {
+    let md = "**`@\{alias_name}.ascii`** — verified pure ASCII (\{s.length()} bytes, display width \{eval_str_width(s)})"
+    ctx.record_hover(
+      @elab.HoverTip::new(tag_subspan(parts, span, 0, s.length()), md),
+    )
+  }
+  @elab.TermOut::quote(
+    q,
+    ty=norm_str_ty(ctx.pkg_name(), "Ascii"),
+    detail="ascii(\{s.length()} bytes)",
+  )
+}
+
+///|
+fn expand_norm_tag(
+  ctx : @elab.TermCtx,
+  site : @elab.TermSite,
+  tag_name : String,
+  form_label : String,
+  ctor_name : String,
+  marker_name : String,
+  normalize_fn : (String) -> String,
+) -> @elab.TermOut raise @elab.ElabFail {
+  guard site is Tag(macro_alias~, name~, delim~, parts~, splices~, span~) else {
+    ctx.fail(
+      "unicode: \{tag_name} must be used as a tagged string literal",
+      span=site.span(),
+    )
+  }
+  let alias_name = macro_alias_or_default(macro_alias)
+  let s = match decode_tag_literal(alias_name, name, delim, parts, splices) {
+    Ok(v) => v
+    Err(msg) => ctx.fail(msg, span~)
+  }
+  let normalized = normalize_fn(s)
+  let changed = normalized != s
+  let q = emit_norm_str_ctor(ctx.pkg_name(), ctor_name, normalized)
+  let status = if changed {
+    "normalized to \{form_label} (`\{escape_mbt_string(normalized)}`)"
+  } else {
+    "already in \{form_label}"
+  }
+  let md = "**`@\{alias_name}.\{tag_name}`** — \{status} (\{count_scalars(normalized)} scalars, width \{eval_str_width(normalized)})"
+  for t in collect_string_tag_tokens(s, parts, span) {
+    ctx.record_semtok(t)
+  }
+  if s.length() > 0 {
+    ctx.record_hover(
+      @elab.HoverTip::new(tag_subspan(parts, span, 0, s.length()), md),
+    )
+  }
+  @elab.TermOut::quote(
+    q,
+    ty=norm_str_ty(ctx.pkg_name(), marker_name),
+    detail=if changed {
+      "\{tag_name}(rewritten)"
+    } else {
+      "\{tag_name}(already normalized)"
+    },
+  )
+}
+
+///|
+/// Normalizes a static string literal to Unicode 18.0.0 NFC at compile time inside
+/// `graft/vm` and emits a zero-check pre-normalized `@text.NormStr[@text.Nfc]`.
+#graft.term_elab("nfc")
+pub fn macro_nfc(
+  ctx : @elab.TermCtx,
+  site : @elab.TermSite,
+) -> @elab.TermOut raise @elab.ElabFail {
+  expand_norm_tag(
+    ctx,
+    site,
+    "nfc",
+    "NFC",
+    "unsafe_from_verified_nfc",
+    "Nfc",
+    eval_nfc,
+  )
+}
+
+///|
+/// Normalizes a static string literal to Unicode 18.0.0 NFKC at compile time inside
+/// `graft/vm` and emits a zero-check pre-normalized `@text.NormStr[@text.Nfkc]`.
+#graft.term_elab("nfkc")
+pub fn macro_nfkc(
+  ctx : @elab.TermCtx,
+  site : @elab.TermSite,
+) -> @elab.TermOut raise @elab.ElabFail {
+  expand_norm_tag(
+    ctx,
+    site,
+    "nfkc",
+    "NFKC",
+    "unsafe_from_verified_nfkc",
+    "Nfkc",
+    eval_nfkc,
+  )
+}
+
+///|
+/// Normalizes a static string literal to Unicode 18.0.0 NFD at compile time inside
+/// `graft/vm` and emits a zero-check pre-normalized `@text.NormStr[@text.Nfd]`.
+#graft.term_elab("nfd")
+pub fn macro_nfd(
+  ctx : @elab.TermCtx,
+  site : @elab.TermSite,
+) -> @elab.TermOut raise @elab.ElabFail {
+  expand_norm_tag(ctx, site, "nfd", "NFD", "unsafe_wrap_nfd", "Nfd", eval_nfd)
+}
+
+///|
+/// Normalizes a static string literal to Unicode 18.0.0 NFKD at compile time inside
+/// `graft/vm` and emits a zero-check pre-normalized `@text.NormStr[@text.Nfkd]`.
+#graft.term_elab("nfkd")
+pub fn macro_nfkd(
+  ctx : @elab.TermCtx,
+  site : @elab.TermSite,
+) -> @elab.TermOut raise @elab.ElabFail {
+  expand_norm_tag(
+    ctx,
+    site,
+    "nfkd",
+    "NFKD",
+    "unsafe_wrap_nfkd",
+    "Nfkd",
+    eval_nfkd,
+  )
+}
+
+///|
+/// Compile-time UTS #39 / Trojan Source BiDi spoofing audit.
+/// Rejects BiDi override, embedding, isolate, and directional mark controls
+/// (`U+202A..U+202E`, `U+2066..U+2069`, `U+200E`, `U+200F`, `U+061C`) with exact
+/// code point and UTF-16 offset diagnostics. Emits the audited `String` literal.
+#graft.term_elab("safe_str")
+pub fn macro_safe_str(
+  ctx : @elab.TermCtx,
+  site : @elab.TermSite,
+) -> @elab.TermOut raise @elab.ElabFail {
+  guard site is Tag(macro_alias~, name~, delim~, parts~, splices~, span~) else {
+    ctx.fail(
+      "unicode: safe_str must be used as a tagged string literal",
+      span=site.span(),
+    )
+  }
+  let alias_name = macro_alias_or_default(macro_alias)
+  let s = match decode_tag_literal(alias_name, name, delim, parts, splices) {
+    Ok(v) => v
+    Err(msg) => ctx.fail(msg, span~)
+  }
+  for t in collect_string_tag_tokens(s, parts, span) {
+    ctx.record_semtok(t)
+  }
+  let findings = s |> audit_bidi_spoofing
+  if !findings.is_empty() {
+    for i in 1..<findings.length() {
+      let f = findings[i]
+      ctx.emit_diag(
+        @elab.Diag::error(
+          format_bidi_finding_msg(f),
+          span=tag_subspan(parts, span, f.offset, f.end_offset),
+        ),
+      )
+    }
+    let first = findings[0]
+    let first_msg = "unicode: @\{alias_name}.safe_str rejected \{format_bidi_finding_msg(first)}"
+    let summary = if findings.length() > 1 {
+      "\{first_msg} (+\{findings.length() - 1} more BiDi control(s))"
+    } else {
+      first_msg
+    }
+    raise @elab.ElabFail::Failed(
+      @elab.Diag::error(
+        summary,
+        span=tag_subspan(parts, span, first.offset, first.end_offset),
+      ),
+    )
+  }
+  let lit = @elab.Lit::str(s)
+  if s.length() > 0 {
+    let md = "**`@\{alias_name}.safe_str`** — BiDi spoofing audit passed (0 Trojan Source controls, \{count_scalars(s)} scalars, width \{eval_str_width(s)})"
+    ctx.record_hover(
+      @elab.HoverTip::new(tag_subspan(parts, span, 0, s.length()), md),
+    )
+  }
+  @elab.TermOut::quote(
+    @graft.quote! { $lit },
+    ty=Prim(String),
+    detail="safe_str(clean, \{count_scalars(s)} scalars)",
+  )
+}
+
+///|
+/// Compiles a character class DSL expression (union `|`, intersection `&`,
+/// difference `-`, negation `!`/`~`, char literals `'_'`, ranges `'0'..'9'`,
+/// GeneralCategories `Lu`/`Ll`/`Nd`, category groups `L`/`N`/`P`, Unicode
+/// properties `White_Space`/`Emoji`, and `Ascii_*` shorthands) into a
+/// `(Char) -> Bool` closure with O(1) dual-`UInt64` ASCII bitmasks and minimal
+/// non-ASCII `@ucd` checks.
+#graft.term_elab("char_class")
+pub fn macro_char_class(
+  ctx : @elab.TermCtx,
+  site : @elab.TermSite,
+) -> @elab.TermOut raise @elab.ElabFail {
+  guard site is Expr(macro_alias~, raw_body~, span~, ..) else {
+    ctx.fail(
+      "unicode: char_class! must be used as an expression macro",
+      span=site.span(),
+    )
+  }
+  let alias_name = macro_alias_or_default(macro_alias)
+  let args = @schema.parse_attr_args(
+    @elab.Syntax::from_raw(raw_body, kind=AttrArgs, span~),
+  )
+  if args.is_empty() || args.length() > 2 {
+    ctx.fail(
+      "unicode: @\{alias_name}.char_class! expects 1 string literal argument (and optional pkg=\"@ucd.\")",
+      span~,
+    )
+  }
+  let first_raw = match args[0] {
+    Pos(raw~, ..) => raw
+    Kv(key~, val~, ..) => "\{key}=\{val}"
+  }
+  guard unescape_mbt_string(first_raw) is Some(dsl) else {
+    ctx.fail(
+      "unicode: @\{alias_name}.char_class! expects a string literal, got '\{first_raw}'",
+      span~,
+    )
+  }
+  let mut ucd_target = resolve_ucd_target(ctx.pkg_name())
+  if args.length() == 2 {
+    match args[1] {
+      Kv(key=k, val=v, val_span~, key_span~) =>
+        if k == "pkg" {
+          guard unescape_mbt_string(v) is Some(p) else {
+            ctx.fail(
+              "unicode: @\{alias_name}.char_class! option 'pkg' expects a string literal",
+              span=val_span,
+            )
+          }
+          ucd_target = resolve_ucd_target(ctx.pkg_name(), explicit=p)
+        } else {
+          ctx.fail(
+            "unicode: @\{alias_name}.char_class! unknown option '\{k}' (supported: pkg=\"@ucd.\")",
+            span=key_span,
+          )
+        }
+      Pos(span=arg_span, ..) =>
+        ctx.fail(
+          "unicode: @\{alias_name}.char_class! expected optional 'pkg=\"...\"' as second argument",
+          span=arg_span,
+        )
+    }
+  }
+  let base_off = first_string_arg_offset(raw_body)
+  for t in tokenize_char_class_lsp(dsl, span, base_off) {
+    ctx.record_semtok(t)
+  }
+  let (code_q, lo_mask, hi_mask, non_ascii_code) = match compile_char_class(
+    dsl,
+    target=ucd_target,
+  ) {
+    Ok(r) => r
+    Err(err) => {
+      let msg = "unicode: @\{alias_name}.char_class! \{err.message}"
+      raise @elab.ElabFail::Failed(
+        @elab.Diag::error(
+          msg,
+          span=span.subspan(base_off + err.start, base_off + err.end),
+        ),
+      )
+    }
+  }
+  let hover_md =
+    $|**`@\{alias_name}.char_class!`** `\{dsl}`
+    $|
+    $|- **ASCII `0..63` mask**: `\{format_u64_hex_lit(lo_mask)}`
+    $|- **ASCII `64..127` mask**: `\{format_u64_hex_lit(hi_mask)}`
+    $|- **ASCII matches**: \{describe_ascii_masks(lo_mask, hi_mask)}
+    $|- **Non-ASCII (`cp >= 128`)**: `\{non_ascii_code}`
+  let raw_inner_len = if first_raw.length() >= 2 {
+    first_raw.length() - 2
+  } else {
+    0
+  }
+  if raw_inner_len > 0 {
+    ctx.record_hover(
+      @elab.HoverTip::new(
+        span.subspan(base_off, base_off + raw_inner_len),
+        hover_md,
+      ),
+    )
+  }
+  @elab.TermOut::quote(
+    code_q,
+    ty=Arrow(
+      params=[Prim(Char)],
+      using_tys=[],
+      ret=Prim(Bool),
+      err=NoRaise,
+      is_async=false,
+      is_nocancel=false,
+    ),
+    detail="char_class(lo=\{format_u64_hex_lit(lo_mask)}, hi=\{format_u64_hex_lit(hi_mask)})",
+  )
+}
+
+///|
+/// Folds the Unicode 18.0.0 terminal display width (UAX #29 + UAX #11) of a
+/// static string literal into a compile-time `Int32` constant.
+/// Supports optional second argument `ambiguous="wide"` or `ambiguous="narrow"` (default).
+#graft.term_elab("width_const")
+pub fn macro_width_const(
+  ctx : @elab.TermCtx,
+  site : @elab.TermSite,
+) -> @elab.TermOut raise @elab.ElabFail {
+  guard site is Expr(macro_alias~, raw_body~, span~, ..) else {
+    ctx.fail(
+      "unicode: width_const! must be used as an expression macro",
+      span=site.span(),
+    )
+  }
+  let alias_name = macro_alias_or_default(macro_alias)
+  let args = @schema.parse_attr_args(
+    @elab.Syntax::from_raw(raw_body, kind=AttrArgs, span~),
+  )
+  if args.is_empty() || args.length() > 2 {
+    ctx.fail(
+      "unicode: @\{alias_name}.width_const! expects 1 string literal argument (and optional ambiguous=\"wide\"|\"narrow\")",
+      span~,
+    )
+  }
+  let first_raw = match args[0] {
+    Pos(raw~, ..) => raw
+    Kv(key~, val~, ..) => "\{key}=\{val}"
+  }
+  guard unescape_mbt_string(first_raw) is Some(s) else {
+    ctx.fail(
+      "unicode: @\{alias_name}.width_const! expects a string literal, got '\{first_raw}'",
+      span~,
+    )
+  }
+  let mut ambiguous_wide = false
+  if args.length() == 2 {
+    match args[1] {
+      Kv(key=k, val=v, key_span~, val_span~) =>
+        if k == "ambiguous" {
+          match unescape_mbt_string(v) {
+            Some("wide") | Some("Wide") => ambiguous_wide = true
+            Some("narrow") | Some("Narrow") => ambiguous_wide = false
+            _ =>
+              ctx.fail(
+                "unicode: @\{alias_name}.width_const! option 'ambiguous' expects \"narrow\" or \"wide\"",
+                span=val_span,
+              )
+          }
+        } else {
+          ctx.fail(
+            "unicode: @\{alias_name}.width_const! unknown option '\{k}' (supported: ambiguous=\"narrow\"|\"wide\")",
+            span=key_span,
+          )
+        }
+      Pos(span=arg_span, ..) =>
+        ctx.fail(
+          "unicode: @\{alias_name}.width_const! expected optional ambiguous=\"wide\"|\"narrow\"",
+          span=arg_span,
+        )
+    }
+  }
+  let w : Int32 = eval_str_width(s, ambiguous_wide~)
+  let base_off = first_string_arg_offset(raw_body)
+  let mode = if ambiguous_wide { "Wide" } else { "Narrow" }
+  let md = "**`@\{alias_name}.width_const!`** = `\{w}` columns (ambiguous=\{mode}, \{count_scalars(s)} scalars, \{s.length()} UTF-16 code units)"
+  let raw_inner_len = if first_raw.length() >= 2 {
+    first_raw.length() - 2
+  } else {
+    0
+  }
+  if raw_inner_len > 0 {
+    ctx.record_hover(
+      @elab.HoverTip::new(span.subspan(base_off, base_off + raw_inner_len), md),
+    )
+  }
+  @elab.TermOut::quote(@graft.quote! { $w }, ty=Prim(Int), detail="width=\{w}")
+}

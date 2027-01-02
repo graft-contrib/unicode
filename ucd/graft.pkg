@@ -1,0 +1,5 @@
+mbt_compat = "strict"
+
+uses {
+  "graft-contrib/unicode/internal/macros" @uni_gen,
+}

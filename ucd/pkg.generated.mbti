@@ -1,0 +1,597 @@
+// Generated file, DON'T EDIT IT
+package "graft-contrib/unicode/ucd"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn bidi_bracket_type(Char) -> BidiBracketType
+
+pub fn bidi_bracket_type_cp(Int32) -> BidiBracketType
+
+pub fn bidi_class(Char) -> BidiClass
+
+pub fn bidi_class_cp(Int32) -> BidiClass
+
+pub fn bidi_mirroring_glyph(Char) -> Char?
+
+pub fn bidi_mirroring_glyph_cp(Int32) -> Int32?
+
+pub fn bidi_paired_bracket(Char) -> Char?
+
+pub fn bidi_paired_bracket_cp(Int32) -> Int32?
+
+pub fn block(Char) -> String?
+
+pub fn block_cp(Int32) -> String?
+
+pub fn combining_class(Char) -> Int32
+
+pub fn combining_class_cp(Int32) -> Int32
+
+pub fn decimal_digit(Char) -> Int32?
+
+pub fn decimal_digit_cp(Int32) -> Int32?
+
+pub fn decomposition_type(Char) -> DecompositionType
+
+pub fn decomposition_type_cp(Int32) -> DecompositionType
+
+pub fn digit_value(Char) -> Int32?
+
+pub fn digit_value_cp(Int32) -> Int32?
+
+pub fn east_asian_width(Char) -> EastAsianWidth
+
+pub fn east_asian_width_cp(Int32) -> EastAsianWidth
+
+pub fn for_each_scx_cp(Int32, (Script) -> Unit raise?) -> Unit raise?
+
+pub fn general_category(Char) -> GeneralCategory
+
+pub fn general_category_cp(Int32) -> GeneralCategory
+
+pub fn has_explicit_scx_cp(Int32) -> Bool
+
+pub fn has_script_extension_cp(Int32, Script) -> Bool
+
+pub fn indic_conjunct_break(Char) -> IndicConjunctBreak
+
+pub fn indic_conjunct_break_cp(Int32) -> IndicConjunctBreak
+
+pub fn is_alphabetic(Char) -> Bool
+
+pub fn is_alphabetic_cp(Int32) -> Bool
+
+pub fn is_ascii_hex_digit(Char) -> Bool
+
+pub fn is_ascii_hex_digit_cp(Int32) -> Bool
+
+pub fn is_bidi_control(Char) -> Bool
+
+pub fn is_bidi_control_cp(Int32) -> Bool
+
+pub fn is_case_ignorable(Char) -> Bool
+
+pub fn is_case_ignorable_cp(Int32) -> Bool
+
+pub fn is_cased(Char) -> Bool
+
+pub fn is_cased_cp(Int32) -> Bool
+
+pub fn is_dash(Char) -> Bool
+
+pub fn is_dash_cp(Int32) -> Bool
+
+pub fn is_default_ignorable(Char) -> Bool
+
+pub fn is_default_ignorable_cp(Int32) -> Bool
+
+pub fn is_deprecated(Char) -> Bool
+
+pub fn is_deprecated_cp(Int32) -> Bool
+
+pub fn is_diacritic(Char) -> Bool
+
+pub fn is_diacritic_cp(Int32) -> Bool
+
+pub fn is_emoji(Char) -> Bool
+
+pub fn is_emoji_component(Char) -> Bool
+
+pub fn is_emoji_component_cp(Int32) -> Bool
+
+pub fn is_emoji_cp(Int32) -> Bool
+
+pub fn is_emoji_modifier(Char) -> Bool
+
+pub fn is_emoji_modifier_base(Char) -> Bool
+
+pub fn is_emoji_modifier_base_cp(Int32) -> Bool
+
+pub fn is_emoji_modifier_cp(Int32) -> Bool
+
+pub fn is_emoji_presentation(Char) -> Bool
+
+pub fn is_emoji_presentation_cp(Int32) -> Bool
+
+pub fn is_extended_pictographic(Char) -> Bool
+
+pub fn is_extended_pictographic_cp(Int32) -> Bool
+
+pub fn is_hex_digit(Char) -> Bool
+
+pub fn is_hex_digit_cp(Int32) -> Bool
+
+pub fn is_id_continue(Char) -> Bool
+
+pub fn is_id_continue_cp(Int32) -> Bool
+
+pub fn is_id_start(Char) -> Bool
+
+pub fn is_id_start_cp(Int32) -> Bool
+
+pub fn is_join_control(Char) -> Bool
+
+pub fn is_join_control_cp(Int32) -> Bool
+
+pub fn is_lowercase(Char) -> Bool
+
+pub fn is_lowercase_cp(Int32) -> Bool
+
+pub fn is_math(Char) -> Bool
+
+pub fn is_math_cp(Int32) -> Bool
+
+pub fn is_noncharacter(Char) -> Bool
+
+pub fn is_noncharacter_cp(Int32) -> Bool
+
+pub fn is_pattern_syntax(Char) -> Bool
+
+pub fn is_pattern_syntax_cp(Int32) -> Bool
+
+pub fn is_pattern_white_space(Char) -> Bool
+
+pub fn is_pattern_white_space_cp(Int32) -> Bool
+
+pub fn is_quotation_mark(Char) -> Bool
+
+pub fn is_quotation_mark_cp(Int32) -> Bool
+
+pub fn is_regional_indicator(Char) -> Bool
+
+pub fn is_regional_indicator_cp(Int32) -> Bool
+
+pub fn is_soft_dotted(Char) -> Bool
+
+pub fn is_soft_dotted_cp(Int32) -> Bool
+
+pub fn is_uppercase(Char) -> Bool
+
+pub fn is_uppercase_cp(Int32) -> Bool
+
+pub fn is_variation_selector(Char) -> Bool
+
+pub fn is_variation_selector_cp(Int32) -> Bool
+
+pub fn is_white_space(Char) -> Bool
+
+pub fn is_white_space_cp(Int32) -> Bool
+
+pub fn is_xid_continue(Char) -> Bool
+
+pub fn is_xid_continue_cp(Int32) -> Bool
+
+pub fn is_xid_start(Char) -> Bool
+
+pub fn is_xid_start_cp(Int32) -> Bool
+
+pub fn joining_type(Char) -> JoiningType
+
+pub fn joining_type_cp(Int32) -> JoiningType
+
+pub fn math_class(Char) -> MathClass?
+
+pub fn math_class_cp(Int32) -> MathClass?
+
+pub fn numeric_type(Char) -> NumericType
+
+pub fn numeric_type_cp(Int32) -> NumericType
+
+pub fn script(Char) -> Script
+
+pub fn script_cp(Int32) -> Script
+
+pub fn script_extensions(Char) -> Array[Script]
+
+pub fn script_extensions_cp(Int32) -> Array[Script]
+
+pub fn unicode_age(Char) -> UnicodeAge?
+
+pub fn unicode_age_cp(Int32) -> UnicodeAge?
+
+pub fn vertical_orientation(Char) -> VerticalOrientation
+
+pub fn vertical_orientation_cp(Int32) -> VerticalOrientation
+
+// Errors
+
+// Types and methods
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum BidiBracketType {
+  None
+  Open
+  Close
+}
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum BidiClass {
+  L
+  R
+  AL
+  EN
+  ES
+  ET
+  AN
+  CS
+  NSM
+  BN
+  B
+  S
+  WS
+  ON
+  LRE
+  LRO
+  RLE
+  RLO
+  PDF
+  LRI
+  RLI
+  FSI
+  PDI
+}
+pub fn BidiClass::from_code(Int32) -> Self
+pub fn BidiClass::to_code(Self) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum DecompositionType {
+  None
+  Canonical
+  Font
+  NoBreak
+  Initial
+  Medial
+  Final
+  Isolated
+  Circle
+  Super
+  Sub
+  Vertical
+  Wide
+  Narrow
+  Small
+  Square
+  Fraction
+  Compat
+}
+pub fn DecompositionType::from_code(Int32) -> Self
+pub fn DecompositionType::to_code(Self) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum EastAsianWidth {
+  N
+  Na
+  H
+  A
+  W
+  F
+}
+pub fn EastAsianWidth::from_code(Int32) -> Self
+pub fn EastAsianWidth::to_code(Self) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum GeneralCategory {
+  Cn
+  Cc
+  Cf
+  Co
+  Cs
+  Ll
+  Lm
+  Lo
+  Lt
+  Lu
+  Mc
+  Me
+  Mn
+  Nd
+  Nl
+  No
+  Pc
+  Pd
+  Pe
+  Pf
+  Pi
+  Po
+  Ps
+  Sc
+  Sk
+  Sm
+  So
+  Zl
+  Zp
+  Zs
+}
+pub fn GeneralCategory::from_code(Int32) -> Self
+pub fn GeneralCategory::is_letter(Self) -> Bool
+pub fn GeneralCategory::is_mark(Self) -> Bool
+pub fn GeneralCategory::is_number(Self) -> Bool
+pub fn GeneralCategory::is_other(Self) -> Bool
+pub fn GeneralCategory::is_punctuation(Self) -> Bool
+pub fn GeneralCategory::is_separator(Self) -> Bool
+pub fn GeneralCategory::is_symbol(Self) -> Bool
+pub fn GeneralCategory::to_code(Self) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum IndicConjunctBreak {
+  None
+  Linker
+  Consonant
+  Extend
+}
+pub fn IndicConjunctBreak::from_code(Int32) -> Self
+pub fn IndicConjunctBreak::to_code(Self) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum JoiningType {
+  U
+  C
+  D
+  L
+  R
+  T
+}
+pub fn JoiningType::from_code(Int32) -> Self
+pub fn JoiningType::to_code(Self) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum MathClass {
+  Normal
+  Alphabetic
+  Binary
+  Closing
+  Diacritic
+  Fence
+  GlyphPart
+  Large
+  Opening
+  Punctuation
+  Relation
+  Space
+  Unary
+  Vary
+  Special
+}
+pub fn MathClass::from_code(Int32) -> Self?
+pub fn MathClass::from_short_name(StringView) -> Self?
+pub fn MathClass::short_name(Self) -> String
+pub fn MathClass::to_code(Self) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum NumericType {
+  None
+  Decimal
+  Digit
+  Numeric
+}
+pub fn NumericType::from_code(Int32) -> Self
+pub fn NumericType::to_code(Self) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum Script {
+  Unknown
+  Common
+  Inherited
+  Latin
+  Greek
+  Cyrillic
+  Armenian
+  Hebrew
+  Arabic
+  Syriac
+  Thaana
+  Devanagari
+  Bengali
+  Gurmukhi
+  Gujarati
+  Oriya
+  Tamil
+  Telugu
+  Kannada
+  Malayalam
+  Sinhala
+  Thai
+  Lao
+  Tibetan
+  Myanmar
+  Georgian
+  Hangul
+  Ethiopic
+  Cherokee
+  CanadianAboriginal
+  Ogham
+  Runic
+  Khmer
+  Mongolian
+  Hiragana
+  Katakana
+  Bopomofo
+  Han
+  Yi
+  OldItalic
+  Gothic
+  Deseret
+  Tagalog
+  Hanunoo
+  Buhid
+  Tagbanwa
+  Limbu
+  TaiLe
+  LinearB
+  Ugaritic
+  Shavian
+  Osmanya
+  Cypriot
+  Braille
+  Buginese
+  Coptic
+  NewTaiLue
+  Glagolitic
+  Tifinagh
+  SylotiNagri
+  OldPersian
+  Kharoshthi
+  Balinese
+  Cuneiform
+  Phoenician
+  PhagsPa
+  Nko
+  Sundanese
+  Lepcha
+  OlChiki
+  Vai
+  Saurashtra
+  KayahLi
+  Rejang
+  Lycian
+  Carian
+  Lydian
+  Cham
+  TaiTham
+  TaiViet
+  Avestan
+  EgyptianHieroglyphs
+  Samaritan
+  Lisu
+  Bamum
+  Javanese
+  MeeteiMayek
+  ImperialAramaic
+  OldSouthArabian
+  InscriptionalParthian
+  InscriptionalPahlavi
+  OldTurkic
+  Kaithi
+  Batak
+  Brahmi
+  Mandaic
+  Chakma
+  MeroiticCursive
+  MeroiticHieroglyphs
+  Miao
+  Sharada
+  SoraSompeng
+  Takri
+  CaucasianAlbanian
+  BassaVah
+  Duployan
+  Elbasan
+  Grantha
+  PahawhHmong
+  Khojki
+  LinearA
+  Mahajani
+  Manichaean
+  MendeKikakui
+  Modi
+  Mro
+  OldNorthArabian
+  Nabataean
+  Palmyrene
+  PauCinHau
+  OldPermic
+  PsalterPahlavi
+  Siddham
+  Khudawadi
+  Tirhuta
+  WarangCiti
+  Ahom
+  AnatolianHieroglyphs
+  Hatran
+  Multani
+  OldHungarian
+  SignWriting
+  Adlam
+  Bhaiksuki
+  Marchen
+  Newa
+  Osage
+  Tangut
+  MasaramGondi
+  Nushu
+  Soyombo
+  ZanabazarSquare
+  Dogra
+  GunjalaGondi
+  Makasar
+  Medefaidrin
+  HanifiRohingya
+  Sogdian
+  OldSogdian
+  Elymaic
+  Nandinagari
+  NyiakengPuachueHmong
+  Wancho
+  Chorasmian
+  DivesAkuru
+  KhitanSmallScript
+  Yezidi
+  CyproMinoan
+  OldUyghur
+  Tangsa
+  Toto
+  Vithkuqi
+  Kawi
+  NagMundari
+  Garay
+  GurungKhema
+  KiratRai
+  OlOnal
+  Sunuwar
+  Todhri
+  TuluTigalari
+  Sidetic
+  TaiYo
+  TolongSiki
+  BeriaErfe
+  Jurchen
+  ProtoCuneiform
+  Seal
+}
+pub fn Script::from_code(Int32) -> Self
+pub fn Script::iso15924(Self) -> String
+pub fn Script::to_code(Self) -> Int32
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct UnicodeAge {
+  major : Int32
+  minor : Int32
+}
+pub fn UnicodeAge::to_string(Self) -> String
+pub impl Compare for UnicodeAge
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum VerticalOrientation {
+  R
+  U
+  Tu
+  Tr
+}
+pub fn VerticalOrientation::from_code(Int32) -> Self
+pub fn VerticalOrientation::to_code(Self) -> Int32
+
+// Type aliases
+
+// Traits

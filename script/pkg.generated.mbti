@@ -1,0 +1,21 @@
+// Generated file, DON'T EDIT IT
+package "graft-contrib/unicode/script"
+
+import {
+  "graft-contrib/unicode/ucd",
+}
+
+// Values
+pub fn resolve_scripts(StringView) -> Array[@ucd.Script]
+
+pub fn resolve_scripts_chars(ArrayView[Char]) -> Array[@ucd.Script]
+
+pub fn script_runs(StringView) -> Array[(Int32, Int32, @ucd.Script)]
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

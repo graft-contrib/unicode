@@ -1,0 +1,449 @@
+///|
+/// Cursor-time interactive `#graft.ide_elab` handlers for `graft-contrib/unicode/plugin`:
+/// - `ascii`, `nfc`, `nfkc`, `safe_str`: live scalar-at-cursor breakdown (`U+XXXX`,
+///   combining class, column width, BiDi spoofing status), literal normalization
+///   status & rewrite preview, display width, and sub-span diagnostics.
+/// - `char_class`: live AST hover with 64-bit ASCII bitmasks & non-ASCII checks,
+///   syntax highlighting, and GeneralCategory / Unicode property completions.
+/// - `width_const`: live column width calculation and per-scalar width breakdown.
+///
+/// Runs inside `graft/vm` under `LSP_IDE_MACRO_FUEL` (`2_000_000`) with zero FS/network I/O.
+
+///|
+fn scalar_at_cursor(s : String, offset : Int) -> (Int, Int, Int)? {
+  let len = s.length()
+  if len == 0 {
+    return None
+  }
+  let clamped = if offset < 0 {
+    0
+  } else if offset >= len { len - 1 } else { offset }
+  let start = if clamped > 0 {
+    let cu = s.code_unit_at(clamped).to_int()
+    let prev = s.code_unit_at(clamped - 1).to_int()
+    if cu >= 0xDC00 && cu <= 0xDFFF && prev >= 0xD800 && prev <= 0xDBFF {
+      clamped - 1
+    } else {
+      clamped
+    }
+  } else {
+    clamped
+  }
+  let (cp, end) = decode_scalar_at(s, start)
+  Some((start, end, cp))
+}
+
+///|
+fn format_scalar_breakdown(s : String, max_items : Int) -> String {
+  let sb = StringBuilder()
+  let len = s.length()
+  let mut i = 0
+  let mut count = 0
+  while i < len && count < max_items {
+    let (cp, next_i) = decode_scalar_at(s, i)
+    if count > 0 {
+      sb.write_string(" ")
+    }
+    sb.write_string("`")
+    sb.write_string(format_code_point(cp))
+    sb.write_string("`")
+    i = next_i
+    count += 1
+  }
+  if i < len {
+    sb.write_string(" ...")
+  }
+  sb.to_string()
+}
+
+///|
+fn build_tag_hover_md(
+  alias_name : String,
+  tag_name : String,
+  s : String,
+  cursor_offset : Int,
+) -> (Int, Int, String) {
+  let scalars = count_scalars(s)
+  let width = eval_str_width(s)
+  let findings = audit_bidi_spoofing(s)
+  let sb = StringBuilder()
+  sb.write_string("### `@\{alias_name}.\{tag_name}`\n\n")
+  if scalar_at_cursor(s, cursor_offset) is Some((cstart, cend, cp)) {
+    let cw = eval_char_width(cp)
+    let ccc = eval_ccc(cp)
+    let bidi_note = match classify_bidi_control(cp) {
+      Some((abbr, label, _)) => " | **BiDi control**: `\{abbr}` (\{label})"
+      None => ""
+    }
+    sb.write_string(
+      "- **Scalar at cursor**: `\{format_code_point(cp)}` (UTF-16 `[\{cstart}..\{cend})`, width=\{cw}, ccc=\{ccc}\{bidi_note})\n",
+    )
+  }
+  sb.write_string(
+    "- **Metrics**: \{scalars} scalar(s), \{s.length()} UTF-16 code unit(s), display width **\{width}**\n",
+  )
+  match tag_name {
+    "ascii" =>
+      match first_non_ascii(s) {
+        None =>
+          sb.write_string(
+            "- **ASCII status**: valid pure ASCII (`0x00..0x7F`)\n",
+          )
+        Some((off, _, cp)) =>
+          sb.write_string(
+            "- **ASCII status**: **INVALID** — first non-ASCII `\{format_code_point(cp)}` at UTF-16 offset \{off}\n",
+          )
+      }
+    "nfc" => {
+      let norm = eval_nfc(s)
+      if norm == s {
+        sb.write_string("- **NFC status**: already normalized (0 changes)\n")
+      } else {
+        sb.write_string(
+          "- **NFC status**: will rewrite at compile time -> `\{escape_mbt_string(norm)}` (\{count_scalars(norm)} scalars, width \{eval_str_width(norm)})\n",
+        )
+      }
+    }
+    "nfkc" => {
+      let norm = eval_nfkc(s)
+      if norm == s {
+        sb.write_string("- **NFKC status**: already normalized (0 changes)\n")
+      } else {
+        sb.write_string(
+          "- **NFKC status**: will rewrite at compile time -> `\{escape_mbt_string(norm)}` (\{count_scalars(norm)} scalars, width \{eval_str_width(norm)})\n",
+        )
+      }
+    }
+    "nfd" => {
+      let norm = eval_nfd(s)
+      if norm == s {
+        sb.write_string("- **NFD status**: already normalized (0 changes)\n")
+      } else {
+        sb.write_string(
+          "- **NFD status**: will rewrite at compile time -> `\{escape_mbt_string(norm)}` (\{count_scalars(norm)} scalars, width \{eval_str_width(norm)})\n",
+        )
+      }
+    }
+    "nfkd" => {
+      let norm = eval_nfkd(s)
+      if norm == s {
+        sb.write_string("- **NFKD status**: already normalized (0 changes)\n")
+      } else {
+        sb.write_string(
+          "- **NFKD status**: will rewrite at compile time -> `\{escape_mbt_string(norm)}` (\{count_scalars(norm)} scalars, width \{eval_str_width(norm)})\n",
+        )
+      }
+    }
+    "safe_str" =>
+      if findings.is_empty() {
+        sb.write_string(
+          "- **UTS #39 BiDi audit**: clean (0 spoofing controls)\n",
+        )
+      } else {
+        sb.write_string(
+          "- **UTS #39 BiDi audit**: **UNSAFE** (\{findings.length()} spoofing control(s): \{format_bidi_finding_msg(findings[0])})\n",
+        )
+      }
+    _ => ()
+  }
+  if scalars > 0 {
+    sb.write_string("- **Scalars**: \{format_scalar_breakdown(s, 12)}\n")
+  }
+  match scalar_at_cursor(s, cursor_offset) {
+    Some((cstart, cend, _)) => (cstart, cend, sb.to_string())
+    None => (0, s.length(), sb.to_string())
+  }
+}
+
+///|
+fn handle_tag_ide(site : @elab.IdeSite) -> @elab.IdeOut {
+  let alias_name = macro_alias_or_default(site.macro_alias)
+  let s = match decode_tag_literal(
+    alias_name,
+    site.name,
+    site.delim,
+    site.parts,
+    site.splices,
+    raw_body=site.raw_body,
+  ) {
+    Ok(v) => v
+    Err(msg) =>
+      return @elab.IdeOut::empty().with_diagnostics(
+        [
+          @elab.Diag::error(
+            msg,
+            span=tag_subspan(site.parts, site.span, 0, site.raw_body.length()),
+          ),
+        ],
+      )
+  }
+  let diags : Array[@elab.Diag] = []
+  match site.name {
+    "ascii" =>
+      if first_non_ascii(s) is Some((start, end, cp)) {
+        diags.push(
+          @elab.Diag::error(
+            "non-ASCII scalar \{format_code_point(cp)} at UTF-16 offset \{start}",
+            span=tag_subspan(site.parts, site.span, start, end),
+          ),
+        )
+      }
+    "safe_str" =>
+      for f in audit_bidi_spoofing(s) {
+        diags.push(
+          @elab.Diag::error(
+            format_bidi_finding_msg(f),
+            span=tag_subspan(site.parts, site.span, f.offset, f.end_offset),
+          ),
+        )
+      }
+    "nfc" | "nfkc" | "nfd" | "nfkd" =>
+      for f in audit_bidi_spoofing(s) {
+        diags.push(
+          @elab.Diag::warning(
+            "BiDi format control \{format_code_point(f.code_point)} (\{f.abbr}) inside normalized literal",
+            span=tag_subspan(site.parts, site.span, f.offset, f.end_offset),
+          ),
+        )
+      }
+    _ => ()
+  }
+  match site.query {
+    Hover => {
+      let (hs, he, md) = build_tag_hover_md(
+        alias_name,
+        site.name,
+        s,
+        site.cursor_offset,
+      )
+      let hovers = if he > hs {
+        [@elab.HoverTip::new(tag_subspan(site.parts, site.span, hs, he), md)]
+      } else {
+        []
+      }
+      @elab.IdeOut::empty().with_hovers(hovers).with_diagnostics(diags)
+    }
+    SemanticTokens =>
+      @elab.IdeOut::empty().with_semantic_tokens(
+        collect_string_tag_tokens(s, site.parts, site.span),
+      ).with_diagnostics(diags)
+    _ => @elab.IdeOut::empty().with_diagnostics(diags)
+  }
+}
+
+///|
+fn first_arg_raw(args : Array[@schema.AttrArg]) -> String? {
+  if args.is_empty() {
+    None
+  } else {
+    match args[0] {
+      Pos(raw~, ..) => Some(raw)
+      Kv(..) => None
+    }
+  }
+}
+
+///|
+fn parse_args_lenient(
+  raw : String,
+  span : @elab.Span,
+) -> Array[@schema.AttrArg] {
+  try {
+    @schema.parse_attr_args(@elab.Syntax::from_raw(raw, kind=AttrArgs, span~))
+  } catch {
+    _ => []
+  }
+}
+
+///|
+fn handle_char_class_ide(
+  ctx : @elab.IdeCtx,
+  site : @elab.IdeSite,
+) -> @elab.IdeOut {
+  let raw = site.raw_body
+  let base_off = first_string_arg_offset(raw)
+  let args = parse_args_lenient(raw, site.span)
+  let first_raw = first_arg_raw(args)
+  let dsl = match first_raw {
+    Some(r) =>
+      match unescape_mbt_string(r) {
+        Some(s) => s
+        None =>
+          if base_off > 0 && base_off <= raw.length() {
+            raw.clamped_view(start=base_off, end=raw.length()).to_owned()
+          } else {
+            raw
+          }
+      }
+    None =>
+      if base_off > 0 && base_off <= raw.length() {
+        raw.clamped_view(start=base_off, end=raw.length()).to_owned()
+      } else {
+        ""
+      }
+  }
+  match site.query {
+    Complete(..) => {
+      let rel_off = site.cursor_offset - base_off
+      let slice = @elab.ident_prefix_at(dsl, rel_off)
+      let replace_span = site.span.subspan(
+        base_off + slice.start,
+        base_off + slice.end,
+      )
+      let items = char_class_completions(slice.text, replace_span)
+      @elab.IdeOut::empty().with_completions(items)
+    }
+    SemanticTokens =>
+      @elab.IdeOut::empty().with_semantic_tokens(
+        tokenize_char_class_lsp(dsl, site.span, base_off),
+      )
+    Hover => {
+      let alias_name = macro_alias_or_default(site.macro_alias)
+      match compile_char_class(dsl, target=resolve_ucd_target(ctx.pkg_name())) {
+        Ok((_, lo_mask, hi_mask, non_ascii_code)) => {
+          let md =
+            $|### `@\{alias_name}.char_class!`
+            $|
+            $|- **Expression**: `\{dsl}`
+            $|- **ASCII `0..63` bitmask**: `\{format_u64_hex_lit(lo_mask)}`
+            $|- **ASCII `64..127` bitmask**: `\{format_u64_hex_lit(hi_mask)}`
+            $|- **ASCII matches**: \{describe_ascii_masks(lo_mask, hi_mask)}
+            $|- **Non-ASCII (`cp >= 128`)**: `\{non_ascii_code}`
+          let raw_inner_len = match first_raw {
+            Some(r) if r.length() >= 2 => r.length() - 2
+            _ => dsl.length()
+          }
+          let end = if raw_inner_len > 0 {
+            base_off + raw_inner_len
+          } else {
+            raw.length()
+          }
+          let hovers = if end > base_off {
+            [@elab.HoverTip::new(site.span.subspan(base_off, end), md)]
+          } else {
+            []
+          }
+          @elab.IdeOut::empty().with_hovers(hovers)
+        }
+        Err(err) => {
+          let md = "### `@\{alias_name}.char_class!` (syntax error)\n\n\{err.message}"
+          let s = base_off + err.start
+          let e = if err.end > err.start { base_off + err.end } else { s + 1 }
+          let sp = site.span.subspan(s, e)
+          @elab.IdeOut::empty().with_hovers(
+            [@elab.HoverTip::new(sp, md)],
+          ).with_diagnostics([@elab.Diag::error(err.message, span=sp)])
+        }
+      }
+    }
+    _ => @elab.IdeOut::empty()
+  }
+}
+
+///|
+fn handle_width_const_ide(site : @elab.IdeSite) -> @elab.IdeOut {
+  let raw = site.raw_body
+  let base_off = first_string_arg_offset(raw)
+  let args = parse_args_lenient(raw, site.span)
+  guard first_arg_raw(args) is Some(first_raw) else {
+    return @elab.IdeOut::empty()
+  }
+  guard unescape_mbt_string(first_raw) is Some(s) else {
+    return @elab.IdeOut::empty()
+  }
+  let alias_name = macro_alias_or_default(site.macro_alias)
+  let raw_inner_len = if first_raw.length() >= 2 {
+    first_raw.length() - 2
+  } else {
+    0
+  }
+  let w_narrow = eval_str_width(s, ambiguous_wide=false)
+  let w_wide = eval_str_width(s, ambiguous_wide=true)
+  match site.query {
+    Hover => {
+      let sb = StringBuilder()
+      sb.write_string("### `@\{alias_name}.width_const!`\n\n")
+      sb.write_string(
+        "- **Display width (Narrow ambiguous)**: **\{w_narrow}** columns\n",
+      )
+      if w_wide != w_narrow {
+        sb.write_string(
+          "- **Display width (Wide ambiguous)**: **\{w_wide}** columns\n",
+        )
+      }
+      sb.write_string(
+        "- **Scalars**: \{count_scalars(s)} (\{format_scalar_breakdown(s, 12)})\n",
+      )
+      let end = base_off + raw_inner_len
+      let hovers = if end > base_off {
+        [@elab.HoverTip::new(site.span.subspan(base_off, end), sb.to_string())]
+      } else {
+        []
+      }
+      @elab.IdeOut::empty().with_hovers(hovers)
+    }
+    SemanticTokens => {
+      let tokens = if s.length() == raw_inner_len {
+        collect_string_offset_tokens(s, site.span, base_off)
+      } else {
+        []
+      }
+      @elab.IdeOut::empty().with_semantic_tokens(tokens)
+    }
+    _ => @elab.IdeOut::empty()
+  }
+}
+
+///|
+#graft.ide_elab("ascii")
+pub fn ide_ascii(_ctx : @elab.IdeCtx, site : @elab.IdeSite) -> @elab.IdeOut {
+  handle_tag_ide(site)
+}
+
+///|
+#graft.ide_elab("nfc")
+pub fn ide_nfc(_ctx : @elab.IdeCtx, site : @elab.IdeSite) -> @elab.IdeOut {
+  handle_tag_ide(site)
+}
+
+///|
+#graft.ide_elab("nfkc")
+pub fn ide_nfkc(_ctx : @elab.IdeCtx, site : @elab.IdeSite) -> @elab.IdeOut {
+  handle_tag_ide(site)
+}
+
+///|
+#graft.ide_elab("nfd")
+pub fn ide_nfd(_ctx : @elab.IdeCtx, site : @elab.IdeSite) -> @elab.IdeOut {
+  handle_tag_ide(site)
+}
+
+///|
+#graft.ide_elab("nfkd")
+pub fn ide_nfkd(_ctx : @elab.IdeCtx, site : @elab.IdeSite) -> @elab.IdeOut {
+  handle_tag_ide(site)
+}
+
+///|
+#graft.ide_elab("safe_str")
+pub fn ide_safe_str(_ctx : @elab.IdeCtx, site : @elab.IdeSite) -> @elab.IdeOut {
+  handle_tag_ide(site)
+}
+
+///|
+#graft.ide_elab("char_class")
+pub fn ide_char_class(
+  ctx : @elab.IdeCtx,
+  site : @elab.IdeSite,
+) -> @elab.IdeOut {
+  handle_char_class_ide(ctx, site)
+}
+
+///|
+#graft.ide_elab("width_const")
+pub fn ide_width_const(
+  _ctx : @elab.IdeCtx,
+  site : @elab.IdeSite,
+) -> @elab.IdeOut {
+  handle_width_const_ide(site)
+}

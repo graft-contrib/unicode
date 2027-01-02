@@ -1,0 +1,2 @@
+*.gmbt linguist-language=MoonBit
+graft.pkg linguist-language=MoonBit

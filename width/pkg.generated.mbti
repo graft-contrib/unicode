@@ -1,0 +1,28 @@
+// Generated file, DON'T EDIT IT
+package "graft-contrib/unicode/width"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn char_width(Char, ambiguous? : AmbiguousWidth) -> Int32
+
+pub fn char_width_cp(Int32, ambiguous? : AmbiguousWidth) -> Int32
+
+pub fn grapheme_width(StringView, ambiguous? : AmbiguousWidth, clamp_max? : Int32) -> Int32
+
+pub fn str_width(StringView, ambiguous? : AmbiguousWidth, clamp_max? : Int32) -> Int32
+
+// Errors
+
+// Types and methods
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum AmbiguousWidth {
+  Narrow
+  Wide
+}
+
+// Type aliases
+
+// Traits

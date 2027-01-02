@@ -1,0 +1,217 @@
+///|
+fn wb_is_ahletter(p : WordBreakProperty) -> Bool {
+  p == ALetter || p == Hebrew_Letter
+}
+
+///|
+fn wb_is_midnumletq(p : WordBreakProperty) -> Bool {
+  p == MidNumLet || p == Single_Quote
+}
+
+///|
+fn wb_is_ignored(p : WordBreakProperty) -> Bool {
+  p == Extend || p == Format || p == ZWJ
+}
+
+///|
+fn wb_is_newline(p : WordBreakProperty) -> Bool {
+  p == Newline || p == CR || p == LF
+}
+
+///|
+/// Computes UAX #29 Word Boundaries (WB1–WB999) for a slice of Unicode scalar
+/// values. Returns an array of length `cps.length() + 1` where `breaks[i]`
+/// marks a word boundary before scalar index `i`. Empty input returns `[]`.
+pub fn word_breaks_cps(cps : ArrayView[Int32]) -> Array[Bool] {
+  let n = cps.length()
+  if n == 0 {
+    return []
+  }
+  let raw : Array[WordBreakProperty] = Array(capacity=n)
+  for cp in cps {
+    raw.push(word_break_property_cp(cp))
+  }
+  // Effective (WB4-collapsed) indices: map each position i to the base non-ignored
+  // index at or before i (or -1 if only ignored chars precede).
+  let eff_idx = Array::make(n, -1)
+  let mut last_non_ign = -1
+  for i in 0..<n {
+    if !wb_is_ignored(raw[i]) {
+      last_non_ign = i
+    }
+    eff_idx[i] = last_non_ign
+  }
+  let prev_eff = fn(pos : Int32) -> Int32 {
+    if pos <= 0 {
+      -1
+    } else {
+      eff_idx[pos - 1]
+    }
+  }
+  let next_eff = fn(pos : Int32) -> Int32 {
+    let mut k = pos
+    while k < n && wb_is_ignored(raw[k]) {
+      k += 1
+    }
+    if k < n {
+      k
+    } else {
+      -1
+    }
+  }
+  let breaks = Array::make(n + 1, false)
+  breaks[0] = true // WB1
+  breaks[n] = true // WB2
+  // Track RI count in WB4-effective stream
+  let mut ri_count = 0
+  let first_eff = next_eff(0)
+  let _ = first_eff
+  for i in 1..<n {
+    let r_prev = raw[i - 1]
+    let r_cur = raw[i]
+    let is_break = if r_prev == CR && r_cur == LF {
+      false // WB3
+    } else if wb_is_newline(r_prev) {
+      true // WB3a
+    } else if wb_is_newline(r_cur) {
+      true // WB3b
+    } else if r_prev == ZWJ && @ucd.is_extended_pictographic_cp(cps[i]) {
+      false // WB3c
+    } else if r_prev == WSegSpace && r_cur == WSegSpace {
+      false // WB3d
+    } else if wb_is_ignored(r_cur) {
+      false // WB4
+    } else {
+      // Rules WB5–WB999 operate on WB4-ignored-skipped stream
+      let p1 = prev_eff(i)
+      if p1 < 0 {
+        true
+      } else {
+        let lp = raw[p1]
+        let rp = r_cur
+        let p2 = prev_eff(p1)
+        let n1 = next_eff(i + 1)
+        if wb_is_ahletter(lp) && wb_is_ahletter(rp) {
+          false // WB5
+        } else if wb_is_ahletter(lp) &&
+          (rp == MidLetter || wb_is_midnumletq(rp)) &&
+          n1 >= 0 &&
+          wb_is_ahletter(raw[n1]) {
+          false // WB6
+        } else if p2 >= 0 &&
+          wb_is_ahletter(raw[p2]) &&
+          (lp == MidLetter || wb_is_midnumletq(lp)) &&
+          wb_is_ahletter(rp) {
+          false // WB7
+        } else if lp == Hebrew_Letter && rp == Single_Quote {
+          false // WB7a
+        } else if lp == Hebrew_Letter &&
+          rp == Double_Quote &&
+          n1 >= 0 &&
+          raw[n1] == Hebrew_Letter {
+          false // WB7b
+        } else if p2 >= 0 &&
+          raw[p2] == Hebrew_Letter &&
+          lp == Double_Quote &&
+          rp == Hebrew_Letter {
+          false // WB7c
+        } else if lp == Numeric && rp == Numeric {
+          false // WB8
+        } else if wb_is_ahletter(lp) && rp == Numeric {
+          false // WB9
+        } else if lp == Numeric && wb_is_ahletter(rp) {
+          false // WB10
+        } else if p2 >= 0 &&
+          raw[p2] == Numeric &&
+          (lp == MidNum || wb_is_midnumletq(lp)) &&
+          rp == Numeric {
+          false // WB11
+        } else if lp == Numeric &&
+          (rp == MidNum || wb_is_midnumletq(rp)) &&
+          n1 >= 0 &&
+          raw[n1] == Numeric {
+          false // WB12
+        } else if lp == Katakana && rp == Katakana {
+          false // WB13
+        } else if (wb_is_ahletter(lp) ||
+          lp == Numeric ||
+          lp == Katakana ||
+          lp == ExtendNumLet) &&
+          rp == ExtendNumLet {
+          false // WB13a
+        } else if lp == ExtendNumLet &&
+          (wb_is_ahletter(rp) || rp == Numeric || rp == Katakana) {
+          false // WB13b
+        } else if lp == Regional_Indicator && rp == Regional_Indicator {
+          // WB15 / WB16: count consecutive effective RIs ending at p1
+          let mut count = 0
+          let mut k = p1
+          while k >= 0 && raw[k] == Regional_Indicator {
+            count += 1
+            k = prev_eff(k)
+          }
+          ri_count = count
+          ri_count % 2 ==
+            0 // break when even count preceded, don't break when odd
+        } else {
+          true // WB999
+        }
+      }
+    }
+    breaks[i] = is_break
+  }
+  breaks
+}
+
+///|
+/// Streaming iterator over UAX #29 word segments.
+#@uni_gen.segment_iter(
+  mode="buffered",
+  breaks_fn="word_breaks_cps",
+  slices_fn="words",
+  boundaries_fn="word_boundaries",
+  noun="word segment",
+)
+struct WordIter {
+  text : StringView
+  boundaries : Array[Int32]
+  mut idx : Int32
+}
+
+///|
+/// Returns the next UAX #29 word boundary strictly after `offset` (in UTF-16
+/// code units), or `None` when `offset >= text.length()`.
+pub fn next_word_boundary(text : StringView, offset : Int32) -> Int32? {
+  let len = text.length()
+  if offset >= len {
+    return None
+  }
+  let off = if offset < 0 { 0 } else { offset }
+  let bounds = word_boundaries(text)
+  for b in bounds {
+    if b > off {
+      return Some(b)
+    }
+  }
+  Some(len)
+}
+
+///|
+/// Returns the previous UAX #29 word boundary strictly before `offset`
+/// (in UTF-16 code units), or `None` when `offset <= 0`.
+pub fn prev_word_boundary(text : StringView, offset : Int32) -> Int32? {
+  let len = text.length()
+  if offset <= 0 || len == 0 {
+    return None
+  }
+  let off = if offset > len { len } else { offset }
+  let bounds = word_boundaries(text)
+  let mut i = bounds.length() - 1
+  while i >= 0 {
+    if bounds[i] < off {
+      return Some(bounds[i])
+    }
+    i -= 1
+  }
+  Some(0)
+}

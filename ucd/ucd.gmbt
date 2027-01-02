@@ -1,0 +1,441 @@
+///|
+const BLOCK_SHIFT : Int32 = 7
+
+///|
+const BLOCK_MASK : Int32 = 0x7F
+
+///|
+const MAX_CP : Int32 = 0x10FFFF
+
+///|
+#@uni_gen.ucd_trie_accessors(
+  entries="general_category|gc|GeneralCategory|Unicode `General_Category`;combining_class|ccc|Int32|Unicode `Canonical_Combining_Class` (0..254);bidi_class|bc|BidiClass|Unicode `Bidi_Class`;east_asian_width|eaw|EastAsianWidth|Unicode `East_Asian_Width`;joining_type|jt|JoiningType|Arabic/Syriac `Joining_Type`;script|script|Script|primary Unicode `Script`;vertical_orientation|vo|VerticalOrientation|UAX #50 `Vertical_Orientation`;decomposition_type|dt|DecompositionType|Unicode `Decomposition_Type`",
+)
+fn trie_u8(stage1 : Bytes, stage2 : Bytes, cp : Int32) -> Int32 {
+  if cp < 0 || cp > MAX_CP {
+    return 0
+  }
+  let bidx = cp >> BLOCK_SHIFT << 1
+  let block = stage1[bidx].to_int() | (stage1[bidx + 1].to_int() << 8)
+  stage2[(block << BLOCK_SHIFT) | (cp & BLOCK_MASK)].to_int()
+}
+
+///|
+fn trie_u16(stage1 : Bytes, stage2 : Bytes, cp : Int32) -> Int32 {
+  if cp < 0 || cp > MAX_CP {
+    return 0
+  }
+  let bidx = cp >> BLOCK_SHIFT << 1
+  let block = stage1[bidx].to_int() | (stage1[bidx + 1].to_int() << 8)
+  let off = ((block << BLOCK_SHIFT) | (cp & BLOCK_MASK)) << 1
+  stage2[off].to_int() | (stage2[off + 1].to_int() << 8)
+}
+
+///|
+fn bsearch_int(arr : ReadOnlyArray[Int32], key : Int32) -> Int32 {
+  let mut lo = 0
+  let mut hi = arr.length() - 1
+  while lo <= hi {
+    let mid = lo + ((hi - lo) >> 1)
+    let v = arr[mid]
+    if v == key {
+      return mid
+    } else if v < key { lo = mid + 1 } else { hi = mid - 1 }
+  }
+  -1
+}
+
+///|
+fn bsearch_range(
+  los : ReadOnlyArray[Int32],
+  his : ReadOnlyArray[Int32],
+  key : Int32,
+) -> Int32 {
+  let mut lo = 0
+  let mut hi = los.length() - 1
+  while lo <= hi {
+    let mid = lo + ((hi - lo) >> 1)
+    if key < los[mid] {
+      hi = mid - 1
+    } else if key > his[mid] { lo = mid + 1 } else { return mid }
+  }
+  -1
+}
+
+///|
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum BidiBracketType {
+  None
+  Open
+  Close
+}
+
+///|
+/// Returns the `Script_Extensions` list for `cp`. When no explicit extension
+/// entry exists, returns a single-element array containing `script_cp(cp)`.
+pub fn script_extensions_cp(cp : Int32) -> Array[Script] {
+  let idx = bsearch_range(scx_lo, scx_hi, cp)
+  if idx < 0 {
+    return [script_cp(cp)]
+  }
+  let off = scx_off[idx]
+  let len = scx_len[idx].to_int()
+  let out : Array[Script] = Array(capacity=len)
+  for i in 0..<len {
+    out.push(Script::from_code(scx_vals[off + i].to_int()))
+  }
+  out
+}
+
+///|
+/// Returns the `Script_Extensions` list for `ch`.
+pub fn script_extensions(ch : Char) -> Array[Script] {
+  script_extensions_cp(ch.to_int())
+}
+
+///|
+/// Zero-allocation check for whether `cp` has `sc` in its `Script_Extensions`
+/// (or primary `Script` when no extension entry exists).
+pub fn has_script_extension_cp(cp : Int32, sc : Script) -> Bool {
+  let idx = bsearch_range(scx_lo, scx_hi, cp)
+  if idx < 0 {
+    return script_cp(cp) == sc
+  }
+  let target = sc.to_code()
+  let off = scx_off[idx]
+  let len = scx_len[idx].to_int()
+  for i in 0..<len {
+    if scx_vals[off + i].to_int() == target {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Zero-allocation check for whether `cp` has an explicit `Script_Extensions` entry.
+pub fn has_explicit_scx_cp(cp : Int32) -> Bool {
+  bsearch_range(scx_lo, scx_hi, cp) >= 0
+}
+
+///|
+/// Calls `f` for each script in `Script_Extensions(cp)` without allocating.
+pub fn for_each_scx_cp(cp : Int32, f : (Script) -> Unit raise?) -> Unit raise? {
+  let idx = bsearch_range(scx_lo, scx_hi, cp)
+  if idx < 0 {
+    f(script_cp(cp))
+    return
+  }
+  let off = scx_off[idx]
+  let len = scx_len[idx].to_int()
+  for i in 0..<len {
+    f(Script::from_code(scx_vals[off + i].to_int()))
+  }
+}
+
+///|
+/// Packed 16-bit UCD property bitmask (validated exhaustively across bits 0..15
+/// at compile time by `#@uni_gen.ucd_flag_bits` for zero bit collisions).
+#@uni_gen.ucd_flag_bits(
+  width=16,
+  exhaustive=true,
+  entries="bit|0|is_emoji|both|`Emoji`;bit|1|is_emoji_presentation|both|`Emoji_Presentation`;bit|2|is_emoji_modifier|both|`Emoji_Modifier`;bit|3|is_emoji_modifier_base|both|`Emoji_Modifier_Base`;bit|4|is_emoji_component|both|`Emoji_Component`;bit|5|is_extended_pictographic|both|`Extended_Pictographic`;bit|6|is_default_ignorable|both|`Default_Ignorable_Code_Point`;bit|7|is_variation_selector|both|`Variation_Selector`;bit|8|is_white_space|both|`White_Space`;pair|9|10|bidi_bracket_type|BidiBracketType|Open|Close|None|Unicode `Bidi_Paired_Bracket_Type`;enum|11|2|indic_conjunct_break|IndicConjunctBreak|both|Unicode `Indic_Conjunct_Break`;bit|13|is_cased|both|`Cased`;bit|14|is_case_ignorable|both|`Case_Ignorable`;bit|15|is_soft_dotted|both|`Soft_Dotted`",
+)
+fn flags_cp(cp : Int32) -> Int32 {
+  trie_u16(flags_stage1, flags_stage2, cp)
+}
+
+///|
+/// Returns the paired bracket scalar for `cp` per `BidiBrackets.txt`, or `None`.
+pub fn bidi_paired_bracket_cp(cp : Int32) -> Int32? {
+  let idx = bsearch_int(bracket_cp, cp)
+  if idx < 0 {
+    None
+  } else {
+    Some(bracket_pair[idx])
+  }
+}
+
+///|
+/// Returns the paired bracket character for `ch`, or `None`.
+pub fn bidi_paired_bracket(ch : Char) -> Char? {
+  match bidi_paired_bracket_cp(ch.to_int()) {
+    Some(p) => Some(p.unsafe_to_char())
+    None => None
+  }
+}
+
+///|
+/// Returns the mirroring glyph scalar for `cp` per `BidiMirroring.txt`, or `None`.
+pub fn bidi_mirroring_glyph_cp(cp : Int32) -> Int32? {
+  let idx = bsearch_int(mirror_cp, cp)
+  if idx < 0 {
+    None
+  } else {
+    Some(mirror_dst[idx])
+  }
+}
+
+///|
+/// Returns the mirroring glyph character for `ch`, or `None`.
+pub fn bidi_mirroring_glyph(ch : Char) -> Char? {
+  match bidi_mirroring_glyph_cp(ch.to_int()) {
+    Some(p) => Some(p.unsafe_to_char())
+    None => None
+  }
+}
+
+///|
+/// Returns `true` if `cp` is an Emoji Regional Indicator (`U+1F1E6..U+1F1FF`).
+pub fn is_regional_indicator_cp(cp : Int32) -> Bool {
+  cp >= 0x1F1E6 && cp <= 0x1F1FF
+}
+
+///|
+/// Returns `true` if `ch` is an Emoji Regional Indicator (`U+1F1E6..U+1F1FF`).
+pub fn is_regional_indicator(ch : Char) -> Bool {
+  is_regional_indicator_cp(ch.to_int())
+}
+
+///|
+/// Secondary packed 16-bit UCD property bitmask (validated exhaustively across
+/// bits 0..15 at compile time by `#@uni_gen.ucd_flag_bits` for zero collisions).
+#@uni_gen.ucd_flag_bits(
+  width=16,
+  exhaustive=true,
+  source="flags2_cp",
+  entries="bit|0|is_math|both|`Math`;bit|1|is_alphabetic|both|`Alphabetic`;bit|2|is_lowercase|both|`Lowercase`;bit|3|is_uppercase|both|`Uppercase`;bit|4|is_id_start|both|UAX #31 `ID_Start`;bit|5|is_id_continue|both|UAX #31 `ID_Continue`;bit|6|is_xid_start|both|UAX #31 `XID_Start`;bit|7|is_xid_continue|both|UAX #31 `XID_Continue`;bit|8|is_pattern_syntax|both|UAX #31 `Pattern_Syntax`;bit|9|is_pattern_white_space|both|UAX #31 `Pattern_White_Space`;bit|10|is_diacritic|both|`Diacritic`;bit|11|is_dash|both|`Dash`;bit|12|is_quotation_mark|both|`Quotation_Mark`;bit|13|is_hex_digit|both|`Hex_Digit`;bit|14|is_deprecated|both|`Deprecated`;bit|15|is_noncharacter|both|`Noncharacter_Code_Point`",
+)
+fn flags2_cp(cp : Int32) -> Int32 {
+  trie_u16(flags2_stage1, flags2_stage2, cp)
+}
+
+///|
+/// Returns `true` if `cp` has Unicode `Bidi_Control` (`U+061C`, `U+200E..U+200F`,
+/// `U+202A..U+202E`, `U+2066..U+2069`).
+pub fn is_bidi_control_cp(cp : Int32) -> Bool {
+  cp == 0x061C ||
+  cp == 0x200E ||
+  cp == 0x200F ||
+  (cp >= 0x202A && cp <= 0x202E) ||
+  (cp >= 0x2066 && cp <= 0x2069)
+}
+
+///|
+/// Returns `true` if `ch` has Unicode `Bidi_Control`.
+pub fn is_bidi_control(ch : Char) -> Bool {
+  is_bidi_control_cp(ch.to_int())
+}
+
+///|
+/// Returns `true` if `cp` has Unicode `Join_Control` (`U+200C` ZWNJ or `U+200D` ZWJ).
+pub fn is_join_control_cp(cp : Int32) -> Bool {
+  cp == 0x200C || cp == 0x200D
+}
+
+///|
+/// Returns `true` if `ch` has Unicode `Join_Control`.
+pub fn is_join_control(ch : Char) -> Bool {
+  is_join_control_cp(ch.to_int())
+}
+
+///|
+/// Returns `true` if `cp` has Unicode `ASCII_Hex_Digit` (`0-9`, `A-F`, `a-f`).
+pub fn is_ascii_hex_digit_cp(cp : Int32) -> Bool {
+  (cp >= 0x30 && cp <= 0x39) ||
+  (cp >= 0x41 && cp <= 0x46) ||
+  (cp >= 0x61 && cp <= 0x66)
+}
+
+///|
+/// Returns `true` if `ch` has Unicode `ASCII_Hex_Digit`.
+pub fn is_ascii_hex_digit(ch : Char) -> Bool {
+  is_ascii_hex_digit_cp(ch.to_int())
+}
+
+///|
+/// Returns the UTR #25 `MathClass` for Unicode scalar value `cp`, or `None` if
+/// `cp` has no mathematical classification.
+pub fn math_class_cp(cp : Int32) -> MathClass? {
+  MathClass::from_code(trie_u8(mc_stage1, mc_stage2, cp))
+}
+
+///|
+/// Returns the UTR #25 `MathClass` for `ch`, or `None` if `ch` has no
+/// mathematical classification.
+pub fn math_class(ch : Char) -> MathClass? {
+  math_class_cp(ch.to_int())
+}
+
+///|
+/// Returns the Unicode `Numeric_Type` (`None`, `Decimal`, `Digit`, or `Numeric`)
+/// for Unicode scalar value `cp`.
+pub fn numeric_type_cp(cp : Int32) -> NumericType {
+  NumericType::from_code(trie_u8(num_stage1, num_stage2, cp) & 3)
+}
+
+///|
+/// Returns the Unicode `Numeric_Type` for `ch`.
+pub fn numeric_type(ch : Char) -> NumericType {
+  numeric_type_cp(ch.to_int())
+}
+
+///|
+/// Returns the decimal digit value (`0..=9`) for Unicode scalar value `cp` iff
+/// `numeric_type_cp(cp) == Decimal` (i.e. `General_Category == Nd`), else `None`.
+pub fn decimal_digit_cp(cp : Int32) -> Int32? {
+  let b = trie_u8(num_stage1, num_stage2, cp)
+  if (b & 3) == 1 {
+    Some((b >> 2) & 0xF)
+  } else {
+    None
+  }
+}
+
+///|
+/// Returns the decimal digit value (`0..=9`) for `ch` iff `ch` is a Unicode
+/// decimal digit (`Nd`), else `None`.
+pub fn decimal_digit(ch : Char) -> Int32? {
+  decimal_digit_cp(ch.to_int())
+}
+
+///|
+/// Returns the digit value (`0..=9`) for Unicode scalar value `cp` iff
+/// `numeric_type_cp(cp)` is `Decimal` or `Digit`, else `None`.
+pub fn digit_value_cp(cp : Int32) -> Int32? {
+  let b = trie_u8(num_stage1, num_stage2, cp)
+  let nt = b & 3
+  if nt == 1 || nt == 2 {
+    Some((b >> 2) & 0xF)
+  } else {
+    None
+  }
+}
+
+///|
+/// Returns the digit value (`0..=9`) for `ch` iff `ch` has `Numeric_Type`
+/// `Decimal` or `Digit`, else `None`.
+pub fn digit_value(ch : Char) -> Int32? {
+  digit_value_cp(ch.to_int())
+}
+
+///|
+/// Unicode standard version in which a code point was first assigned (`DerivedAge.txt`).
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct UnicodeAge {
+  major : Int32
+  minor : Int32
+}
+
+///|
+pub impl Compare for UnicodeAge with compare(self, other) {
+  if self.major != other.major {
+    self.major.compare(other.major)
+  } else {
+    self.minor.compare(other.minor)
+  }
+}
+
+///|
+pub fn UnicodeAge::to_string(self : UnicodeAge) -> String {
+  "\{self.major}.\{self.minor}"
+}
+
+///|
+/// Returns the `UnicodeAge` (first Unicode version of assignment) for `cp`,
+/// or `None` if `cp` is unassigned in Unicode 18.0.0.
+pub fn unicode_age_cp(cp : Int32) -> UnicodeAge? {
+  let idx = trie_u8(age_stage1, age_stage2, cp)
+  if idx <= 0 || idx >= age_major.length() {
+    None
+  } else {
+    Some({ major: age_major[idx], minor: age_minor[idx], })
+  }
+}
+
+///|
+/// Returns the `UnicodeAge` for `ch`, or `None` if unassigned.
+pub fn unicode_age(ch : Char) -> UnicodeAge? {
+  unicode_age_cp(ch.to_int())
+}
+
+///|
+/// Returns the Unicode `Block` name (`Blocks.txt`) containing `cp`, or `None`
+/// if `cp` falls in `No_Block`.
+pub fn block_cp(cp : Int32) -> String? {
+  let idx = bsearch_range(block_lo, block_hi, cp)
+  if idx < 0 {
+    None
+  } else {
+    Some(block_names[idx])
+  }
+}
+
+///|
+/// Returns the Unicode `Block` name containing `ch`, or `None` for `No_Block`.
+pub fn block(ch : Char) -> String? {
+  block_cp(ch.to_int())
+}
+
+///|
+/// Returns `true` if `self` is in the `L` (Letter) general category group.
+pub fn GeneralCategory::is_letter(self : GeneralCategory) -> Bool {
+  match self {
+    Lu | Ll | Lt | Lm | Lo => true
+    _ => false
+  }
+}
+
+///|
+/// Returns `true` if `self` is in the `M` (Mark) general category group.
+pub fn GeneralCategory::is_mark(self : GeneralCategory) -> Bool {
+  match self {
+    Mn | Mc | Me => true
+    _ => false
+  }
+}
+
+///|
+/// Returns `true` if `self` is in the `N` (Number) general category group.
+pub fn GeneralCategory::is_number(self : GeneralCategory) -> Bool {
+  match self {
+    Nd | Nl | No => true
+    _ => false
+  }
+}
+
+///|
+/// Returns `true` if `self` is in the `P` (Punctuation) general category group.
+pub fn GeneralCategory::is_punctuation(self : GeneralCategory) -> Bool {
+  match self {
+    Pc | Pd | Ps | Pe | Pi | Pf | Po => true
+    _ => false
+  }
+}
+
+///|
+/// Returns `true` if `self` is in the `S` (Symbol) general category group.
+pub fn GeneralCategory::is_symbol(self : GeneralCategory) -> Bool {
+  match self {
+    Sm | Sc | Sk | So => true
+    _ => false
+  }
+}
+
+///|
+/// Returns `true` if `self` is in the `Z` (Separator) general category group.
+pub fn GeneralCategory::is_separator(self : GeneralCategory) -> Bool {
+  match self {
+    Zs | Zl | Zp => true
+    _ => false
+  }
+}
+
+///|
+/// Returns `true` if `self` is in the `C` (Other/Control) general category group.
+pub fn GeneralCategory::is_other(self : GeneralCategory) -> Bool {
+  match self {
+    Cc | Cf | Cs | Co | Cn => true
+    _ => false
+  }
+}

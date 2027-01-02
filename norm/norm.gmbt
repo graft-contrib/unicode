@@ -1,0 +1,561 @@
+///|
+const S_BASE : Int32 = 0xAC00
+
+///|
+const L_BASE : Int32 = 0x1100
+
+///|
+const V_BASE : Int32 = 0x1161
+
+///|
+const T_BASE : Int32 = 0x11A7
+
+///|
+const L_COUNT : Int32 = 19
+
+///|
+const V_COUNT : Int32 = 21
+
+///|
+const T_COUNT : Int32 = 28
+
+///|
+const N_COUNT : Int32 = V_COUNT * T_COUNT // 588
+
+///|
+const S_COUNT : Int32 = L_COUNT * N_COUNT // 11172
+
+///|
+const BLOCK_SHIFT : Int32 = 7
+
+///|
+const BLOCK_MASK : Int32 = 0x7F
+
+///|
+const MAX_CP : Int32 = 0x10FFFF
+
+///|
+/// UAX #15 normalization quick-check tri-state result.
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum QuickCheck {
+  Yes
+  No
+  Maybe
+}
+
+///|
+fn qc_byte(cp : Int32) -> Int32 {
+  if cp < 0 || cp > MAX_CP {
+    return 0
+  }
+  let bidx = cp >> BLOCK_SHIFT << 1
+  let block = norm_qc_stage1[bidx].to_int() |
+    (norm_qc_stage1[bidx + 1].to_int() << 8)
+  norm_qc_stage2[(block << BLOCK_SHIFT) | (cp & BLOCK_MASK)].to_int()
+}
+
+///|
+fn bsearch_int(arr : ReadOnlyArray[Int32], key : Int32) -> Int32 {
+  let mut lo = 0
+  let mut hi = arr.length() - 1
+  while lo <= hi {
+    let mid = lo + ((hi - lo) >> 1)
+    let v = arr[mid]
+    if v == key {
+      return mid
+    } else if v < key { lo = mid + 1 } else { hi = mid - 1 }
+  }
+  -1
+}
+
+///|
+fn bsearch_u64(arr : ReadOnlyArray[UInt64], key : UInt64) -> Int32 {
+  let mut lo = 0
+  let mut hi = arr.length() - 1
+  while lo <= hi {
+    let mid = lo + ((hi - lo) >> 1)
+    let v = arr[mid]
+    if v == key {
+      return mid
+    } else if v < key { lo = mid + 1 } else { hi = mid - 1 }
+  }
+  -1
+}
+
+///|
+fn compose_pair(a : Int32, b : Int32) -> Int32? {
+  // Hangul L + V -> LV
+  if a >= L_BASE &&
+    a < L_BASE + L_COUNT &&
+    b >= V_BASE &&
+    b < V_BASE + V_COUNT {
+    let l_idx = a - L_BASE
+    let v_idx = b - V_BASE
+    return Some(S_BASE + (l_idx * V_COUNT + v_idx) * T_COUNT)
+  }
+  // Hangul LV + T -> LVT
+  if a >= S_BASE &&
+    a < S_BASE + S_COUNT &&
+    (a - S_BASE) % T_COUNT == 0 &&
+    b > T_BASE &&
+    b < T_BASE + T_COUNT {
+    return Some(a + (b - T_BASE))
+  }
+  let key : UInt64 = (a.to_uint64() << 21) | b.to_uint64()
+  let idx = bsearch_u64(comp_keys, key)
+  if idx < 0 {
+    None
+  } else {
+    Some(comp_vals[idx])
+  }
+}
+
+///|
+fn decompose_cp(cp : Int32, compat : Bool, out : Array[Int32]) -> Unit {
+  // Hangul syllable algorithmic decomposition
+  if cp >= S_BASE && cp < S_BASE + S_COUNT {
+    let s_idx = cp - S_BASE
+    let l = L_BASE + s_idx / N_COUNT
+    let v = V_BASE + s_idx % N_COUNT / T_COUNT
+    let t = T_BASE + s_idx % T_COUNT
+    out.push(l)
+    out.push(v)
+    if t != T_BASE {
+      out.push(t)
+    }
+    return
+  }
+  let cidx = bsearch_int(canon_cp, cp)
+  if cidx >= 0 {
+    let off = canon_off[cidx]
+    let len = canon_len[cidx].to_int()
+    for i in 0..<len {
+      decompose_cp(canon_data[off + i], compat, out)
+    }
+    return
+  }
+  if compat {
+    let kidx = bsearch_int(compat_cp, cp)
+    if kidx >= 0 {
+      let off = compat_off[kidx]
+      let len = compat_len[kidx].to_int()
+      for i in 0..<len {
+        decompose_cp(compat_data[off + i], compat, out)
+      }
+      return
+    }
+  }
+  out.push(cp)
+}
+
+///|
+fn reorder_canonical(buf : Array[Int32]) -> Unit {
+  let n = buf.length()
+  let mut i = 1
+  while i < n {
+    let ccc = @ucd.combining_class_cp(buf[i])
+    if ccc > 0 {
+      let cp = buf[i]
+      let mut j = i
+      while j > 0 && @ucd.combining_class_cp(buf[j - 1]) > ccc {
+        buf[j] = buf[j - 1]
+        j -= 1
+      }
+      buf[j] = cp
+    }
+    i += 1
+  }
+}
+
+///|
+fn compose_in_place(buf : Array[Int32]) -> Unit {
+  let n = buf.length()
+  if n < 2 {
+    return
+  }
+  let mut starter_pos = 0
+  let mut starter_cp = buf[0]
+  let mut last_ccc = @ucd.combining_class_cp(starter_cp)
+  if last_ccc != 0 {
+    last_ccc = 256
+  }
+  let mut write_pos = 1
+  for read_pos in 1..<n {
+    let ch = buf[read_pos]
+    let ch_ccc = @ucd.combining_class_cp(ch)
+    let composed = if last_ccc < ch_ccc || last_ccc == 0 {
+      compose_pair(starter_cp, ch)
+    } else {
+      None
+    }
+    match composed {
+      Some(c) => {
+        starter_cp = c
+        buf[starter_pos] = c
+        continue
+      }
+      None => ()
+    }
+    if ch_ccc == 0 {
+      starter_pos = write_pos
+      starter_cp = ch
+      last_ccc = 0
+    } else {
+      last_ccc = ch_ccc
+    }
+    buf[write_pos] = ch
+    write_pos += 1
+  }
+  while buf.length() > write_pos {
+    let _ = buf.pop()
+  }
+}
+
+///|
+fn cps_to_string(cps : Array[Int32]) -> String {
+  let sb = StringBuilder()
+  for cp in cps {
+    sb.write_char(cp.unsafe_to_char())
+  }
+  sb.to_string()
+}
+
+///|
+fn str_to_cps(s : StringView) -> Array[Int32] {
+  let out : Array[Int32] = Array(capacity=s.length())
+  for ch in s {
+    out.push(ch.to_int())
+  }
+  out
+}
+
+///|
+fn check_decomposed_qc(
+  text : StringView,
+  cutoff : Int32,
+  mask : Int32,
+) -> QuickCheck {
+  let mut last_ccc = 0
+  for ch in text {
+    let cp = ch.to_int()
+    if cp < cutoff {
+      last_ccc = 0
+      continue
+    }
+    let ccc = @ucd.combining_class_cp(cp)
+    if last_ccc > ccc && ccc != 0 {
+      return No
+    }
+    if (qc_byte(cp) & mask) != 0 {
+      return No
+    }
+    last_ccc = ccc
+  }
+  Yes
+}
+
+///|
+fn check_composed_qc(
+  text : StringView,
+  cutoff : Int32,
+  shift : Int32,
+) -> QuickCheck {
+  let mut last_ccc = 0
+  let mut result : QuickCheck = Yes
+  for ch in text {
+    let cp = ch.to_int()
+    if cp < cutoff {
+      last_ccc = 0
+      continue
+    }
+    let ccc = @ucd.combining_class_cp(cp)
+    if last_ccc > ccc && ccc != 0 {
+      return No
+    }
+    let q = (qc_byte(cp) >> shift) & 3
+    if q == 1 {
+      return No
+    } else if q == 2 {
+      result = Maybe
+    }
+    last_ccc = ccc
+  }
+  result
+}
+
+///|
+/// Normalizes a slice of Unicode scalar values under UAX #15 form `F`
+/// (`"nfd"`, `"nfkd"`, `"nfc"`, or `"nfkc"`).
+/// Specialized at compile time via `#inline match` so compatibility flags and
+/// composition passes fold away completely.
+#graft.monomorph
+#graft.export_mbt(
+  "nfd" as nfd_cps,
+  "nfkd" as nfkd_cps,
+  "nfc" as nfc_cps,
+  "nfkc" as nfkc_cps,
+)
+pub fn[F : Label] normalize_cps_form(cps : ArrayView[Int32]) -> Array[Int32] {
+  let compat = #inline match F {
+    "nfd" => false
+    "nfc" => false
+    "nfkd" => true
+    "nfkc" => true
+    _ => @graft.compile_error!("norm::normalize_cps_form: unsupported form")
+  }
+  let out : Array[Int32] = Array(capacity=cps.length())
+  for cp in cps {
+    decompose_cp(cp, compat, out)
+  }
+  reorder_canonical(out)
+  #inline match F {
+    "nfd" => ()
+    "nfkd" => ()
+    "nfc" => compose_in_place(out)
+    "nfkc" => compose_in_place(out)
+    _ => @graft.compile_error!("norm::normalize_cps_form: unsupported form")
+  }
+  out
+}
+
+///|
+/// Runs UAX #15 Quick_Check for normalization form `F` with constant-folded
+/// ASCII/Latin-1 cutoffs (`0xC0` for NFD/NFC, `0xA0` for NFKD/NFKC) and QC bit
+/// shifts.
+#graft.monomorph
+#graft.export_mbt(
+  "nfd" as nfd_quick_check,
+  "nfkd" as nfkd_quick_check,
+  "nfc" as nfc_quick_check,
+  "nfkc" as nfkc_quick_check,
+)
+pub fn[F : Label] quick_check_form(text : StringView) -> QuickCheck {
+  #inline match F {
+    "nfd" => check_decomposed_qc(text, 0xC0, 1)
+    "nfkd" => check_decomposed_qc(text, 0xA0, 2)
+    "nfc" => check_composed_qc(text, 0xC0, 2)
+    "nfkc" => check_composed_qc(text, 0xA0, 4)
+    _ => @graft.compile_error!("norm::quick_check_form: unsupported form")
+  }
+}
+
+///|
+/// Returns `true` if `text` is already normalized in form `F`.
+/// For decomposed forms (`NFD`/`NFKD`), `Maybe` checks are eliminated at
+/// compile time.
+#graft.monomorph
+#graft.export_mbt(
+  "nfd" as is_nfd,
+  "nfkd" as is_nfkd,
+  "nfc" as is_nfc,
+  "nfkc" as is_nfkc,
+)
+pub fn[F : Label] is_normalized_form(text : StringView) -> Bool {
+  #inline match F {
+    "nfd" => quick_check_form["nfd"](text) == Yes
+    "nfkd" => quick_check_form["nfkd"](text) == Yes
+    "nfc" =>
+      match quick_check_form["nfc"](text) {
+        Yes => true
+        No => false
+        Maybe => {
+          let cps = str_to_cps(text)
+          normalize_cps_form["nfc"](cps[:]) == cps
+        }
+      }
+    "nfkc" =>
+      match quick_check_form["nfkc"](text) {
+        Yes => true
+        No => false
+        Maybe => {
+          let cps = str_to_cps(text)
+          normalize_cps_form["nfkc"](cps[:]) == cps
+        }
+      }
+    _ => @graft.compile_error!("norm::is_normalized_form: unsupported form")
+  }
+}
+
+///|
+/// Normalizes `text` into UAX #15 normalization form `F`, skipping allocation
+/// when `quick_check_form[F]` proves `text` is already normalized.
+#graft.monomorph
+#graft.export_mbt("nfd" as nfd, "nfkd" as nfkd, "nfc" as nfc, "nfkc" as nfkc,)
+pub fn[F : Label] normalize_form(text : StringView) -> String {
+  if quick_check_form[F](text) == Yes {
+    return text.to_owned()
+  }
+  cps_to_string(normalize_cps_form[F](str_to_cps(text)[:]))
+}
+
+///|
+/// Applies UAX #15 canonical composition in place to an already canonically
+/// decomposed and ordered scalar slice (NFD -> NFC or NFKD -> NFKC), skipping
+/// decomposition and canonical reordering.
+pub fn compose_decomposed_cps(cps : ArrayView[Int32]) -> Array[Int32] {
+  let out : Array[Int32] = Array(capacity=cps.length())
+  for cp in cps {
+    out.push(cp)
+  }
+  compose_in_place(out)
+  out
+}
+
+///|
+/// Applies UAX #15 canonical composition to a string that is already in NFD
+/// (producing NFC) or NFKD (producing NFKC), skipping decomposition and
+/// canonical reordering. Uses a zero-allocation `nfc_quick_check` fast path
+/// when no composition is possible.
+pub fn compose_decomposed(text : StringView) -> String {
+  if nfc_quick_check(text) == Yes {
+    return text.to_owned()
+  }
+  let cps = str_to_cps(text)
+  compose_in_place(cps)
+  cps_to_string(cps)
+}
+
+///|
+/// UAX #15 Stream-Safe Text Process (inserts `U+034F` CGJ to ensure at most 30
+/// consecutive non-starter characters after canonical decomposition).
+pub fn stream_safe(text : StringView) -> String {
+  let sb = StringBuilder()
+  let mut non_starter_count = 0
+  let tmp : Array[Int32] = []
+  for ch in text {
+    let cp = ch.to_int()
+    tmp.clear()
+    decompose_cp(cp, false, tmp)
+    let lead_ccc = if tmp.length() > 0 {
+      @ucd.combining_class_cp(tmp[0])
+    } else {
+      0
+    }
+    let mut trail_non_starters = 0
+    for j in 0..<tmp.length() {
+      if @ucd.combining_class_cp(tmp[j]) != 0 {
+        trail_non_starters += 1
+      } else {
+        trail_non_starters = 0
+      }
+    }
+    if lead_ccc != 0 && non_starter_count + tmp.length() > 30 {
+      sb.write_char('\u{034F}')
+      non_starter_count = 0
+    }
+    sb.write_char(ch)
+    if tmp.length() == trail_non_starters {
+      non_starter_count += trail_non_starters
+    } else {
+      non_starter_count = trail_non_starters
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// Attempts canonical composition of two Unicode scalar values `(a, b)`
+/// (including algorithmic Hangul `L + V -> LV` and `LV + T -> LVT`).
+/// Returns `None` if `(a, b)` has no non-excluded canonical composition.
+pub fn compose_pair_cp(a : Int32, b : Int32) -> Int32? {
+  compose_pair(a, b)
+}
+
+///|
+/// Attempts canonical composition of two characters `(a, b)`, returning the
+/// composed `Char` or `None`.
+pub fn compose_char_pair(a : Char, b : Char) -> Char? {
+  match compose_pair(a.to_int(), b.to_int()) {
+    Some(cp) => Some(cp.unsafe_to_char())
+    None => None
+  }
+}
+
+///|
+/// Returns the single-step canonical decomposition of scalar `cp` (including
+/// algorithmic Hangul syllable decomposition), or `None` if `cp` has no
+/// canonical decomposition.
+pub fn canonical_decomposition_cp(cp : Int32) -> Array[Int32]? {
+  if cp >= S_BASE && cp < S_BASE + S_COUNT {
+    let s_idx = cp - S_BASE
+    let l = L_BASE + s_idx / N_COUNT
+    let v = V_BASE + s_idx % N_COUNT / T_COUNT
+    let t = T_BASE + s_idx % T_COUNT
+    if t != T_BASE {
+      return Some([S_BASE + ((s_idx / T_COUNT) * T_COUNT), t])
+    } else {
+      return Some([l, v])
+    }
+  }
+  let cidx = bsearch_int(canon_cp, cp)
+  if cidx < 0 {
+    return None
+  }
+  let off = canon_off[cidx]
+  let len = canon_len[cidx].to_int()
+  let out : Array[Int32] = Array(capacity=len)
+  for i in 0..<len {
+    out.push(canon_data[off + i])
+  }
+  Some(out)
+}
+
+///|
+/// Returns the single-step canonical decomposition of `ch`, or `None` if `ch`
+/// has no canonical decomposition.
+pub fn canonical_decomposition(ch : Char) -> Array[Char]? {
+  match canonical_decomposition_cp(ch.to_int()) {
+    Some(cps) => {
+      let out : Array[Char] = Array(capacity=cps.length())
+      for cp in cps {
+        out.push(cp.unsafe_to_char())
+      }
+      Some(out)
+    }
+    None => None
+  }
+}
+
+///|
+/// Returns the single-step decomposition (canonical or compatibility) of `cp`
+/// paired with its `DecompositionType`, or `None` if `cp` does not decompose.
+pub fn compatibility_decomposition_cp(cp : Int32) -> (
+  @ucd.DecompositionType,
+  Array[Int32],
+)? {
+  match canonical_decomposition_cp(cp) {
+    Some(seq) => return Some((Canonical, seq))
+    None => ()
+  }
+  let kidx = bsearch_int(compat_cp, cp)
+  if kidx < 0 {
+    return None
+  }
+  let off = compat_off[kidx]
+  let len = compat_len[kidx].to_int()
+  let out : Array[Int32] = Array(capacity=len)
+  for i in 0..<len {
+    out.push(compat_data[off + i])
+  }
+  Some((@ucd.decomposition_type_cp(cp), out))
+}
+
+///|
+/// Returns the full recursive NFD decomposition of scalar `cp` (canonically
+/// ordered by `Canonical_Combining_Class`).
+pub fn decompose_canonical_cp(cp : Int32) -> Array[Int32] {
+  let out : Array[Int32] = []
+  decompose_cp(cp, false, out)
+  reorder_canonical(out)
+  out
+}
+
+///|
+/// Returns the full recursive NFKD decomposition of scalar `cp` (canonically
+/// ordered by `Canonical_Combining_Class`).
+pub fn decompose_compat_cp(cp : Int32) -> Array[Int32] {
+  let out : Array[Int32] = []
+  decompose_cp(cp, true, out)
+  reorder_canonical(out)
+  out
+}

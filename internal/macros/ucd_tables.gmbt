@@ -1,0 +1,482 @@
+///|
+fn split_nonempty(s : String, sep : String) -> Array[String] {
+  let out : Array[String] = []
+  for part in s.split(sep) {
+    let trimmed = part.trim().to_owned()
+    if !trimmed.is_empty() {
+      out.push(trimmed)
+    }
+  }
+  out
+}
+
+///|
+fn split_pipe_fields(entry : String) -> Array[String] {
+  let out : Array[String] = []
+  for part in entry.split("|") {
+    out.push(part.trim().to_owned())
+  }
+  out
+}
+
+///|
+fn ucd_trie_schema() -> @schema.AttrSchema {
+  @schema.AttrSchema::new(
+    "ucd_trie_accessors",
+    keys=[
+      @schema.AttrKeySpec::new(
+        "entries",
+        Str,
+        required=true,
+        doc="Semicolon-separated `name|prefix|ret_ty[|doc]` entries",
+      ),
+      @schema.AttrKeySpec::new(
+        "char_fn",
+        Bool,
+        doc="Also emit `<name>(ch : Char)` wrappers (default true)",
+      ),
+    ],
+  )
+}
+
+///|
+fn ucd_flag_bits_schema() -> @schema.AttrSchema {
+  @schema.AttrSchema::new(
+    "ucd_flag_bits",
+    keys=[
+      @schema.AttrKeySpec::new(
+        "entries",
+        Str,
+        required=true,
+        doc="Semicolon-separated `bit|...`, `enum|...`, or `pair|...` entries",
+      ),
+      @schema.AttrKeySpec::new(
+        "width",
+        PosInt,
+        doc="Total packed bit width (1..31, default 16)",
+      ),
+      @schema.AttrKeySpec::new(
+        "exhaustive",
+        Bool,
+        doc="Require every bit in `0..<width` to be assigned",
+      ),
+      @schema.AttrKeySpec::new(
+        "source",
+        Str,
+        doc="Flag word accessor function name (default \"flags_cp\")",
+      ),
+    ],
+  )
+}
+
+///|
+/// Compile-time `graft/vm` macro generating two-stage `trie_u8` UCD/segmentation
+/// property accessors (`<name>_cp(Int32)` and optionally `<name>(Char)`) with
+/// preserved `///` doc comments and compile-time duplicate validation.
+///
+/// Entry format (`entries` separated by `;`, fields separated by `|`):
+/// `fn_name|table_prefix|return_type|doc_comment`
+/// When `return_type` is `"Int32"`, returns the raw `trie_u8(...)` code;
+/// otherwise maps through `<return_type>::from_code(trie_u8(...))`.
+#graft.decl_elab("ucd_trie_accessors")
+pub fn expand_ucd_trie_accessors(
+  ctx : @elab.DeclCtx,
+  site : @elab.DeclSite,
+) -> @elab.DeclOut raise @elab.ElabFail {
+  guard site is Attr(target~, args~, span~, ..) else {
+    ctx.fail(
+      "uni_gen::ucd_trie_accessors must be used as an item attribute",
+      span=site.span(),
+    )
+  }
+  let parsed = ucd_trie_schema().parse(args, target~)
+  parsed.record_ide(ctx, target~)
+  let raw_entries = parsed.get_str("entries").unwrap_or("")
+  let emit_char = parsed.get_bool("char_fn").unwrap_or(true)
+  let entries = split_nonempty(raw_entries, ";")
+  guard !entries.is_empty() else {
+    ctx.fail("uni_gen::ucd_trie_accessors requires non-empty entries", span~)
+  }
+  let seen : Map[String, Bool] = Map([])
+  let items : Array[@elab.Quote] = []
+  for entry in entries {
+    let parts = split_pipe_fields(entry)
+    guard parts.length() >= 3 && parts.length() <= 4 else {
+      ctx.fail(
+        "uni_gen::ucd_trie_accessors: invalid entry '\{entry}' (expected name|prefix|ret_ty[|doc])",
+        span~,
+      )
+    }
+    let name = parts[0]
+    let prefix = parts[1]
+    let ret_ty = parts[2]
+    let doc = if parts.length() == 4 { parts[3] } else { "" }
+    guard !name.is_empty() && !prefix.is_empty() && !ret_ty.is_empty() else {
+      ctx.fail(
+        "uni_gen::ucd_trie_accessors: empty name/prefix/type in '\{entry}'",
+        span~,
+      )
+    }
+    if seen.contains(name) {
+      ctx.fail(
+        "uni_gen::ucd_trie_accessors: duplicate accessor '\{name}'",
+        span~,
+      )
+    }
+    seen[name] = true
+
+    let cp_fn_id = @elab.Ident::raw("\{name}_cp")
+    let name_id = @elab.Ident::raw(name)
+    let ret_id = @elab.Ident::raw(ret_ty)
+    let stage1_id = @elab.Ident::raw("\{prefix}_stage1")
+    let stage2_id = @elab.Ident::raw("\{prefix}_stage2")
+
+    let cp_doc = if doc.is_empty() {
+      ""
+    } else {
+      "Returns \{doc} for Unicode scalar value `cp`."
+    }
+    let body = if ret_ty == "Int32" {
+      @graft.quote! { trie_u8($stage1_id, $stage2_id, cp) }
+    } else {
+      @graft.quote! { $ret_id::from_code(trie_u8($stage1_id, $stage2_id, cp)) }
+    }
+    items.push(
+      doc_item(
+        cp_doc,
+        @graft.quote! {
+          pub fn $cp_fn_id(cp : Int32) -> $ret_id {
+            $body
+          }
+        },
+      ),
+    )
+
+    if emit_char {
+      let ch_doc = if doc.is_empty() { "" } else { "Returns \{doc} for `ch`." }
+      items.push(
+        doc_item(
+          ch_doc,
+          @graft.quote! {
+            pub fn $name_id(ch : Char) -> $ret_id {
+              $cp_fn_id(ch.to_int())
+            }
+          },
+        ),
+      )
+    }
+  }
+  @elab.DeclOut::items(
+    @elab.Quote::items(items),
+    detail="ucd_trie_accessors(\{entries.length()})",
+  )
+}
+
+///|
+/// Compile-time `graft/vm` macro generating packed 16-bit `flags_cp` bitmask
+/// predicates and multi-bit enum accessors with compile-time bit-range and
+/// bit-collision validation (guaranteeing zero silent overlap across all 16 bits
+/// of `flags_stage1`/`flags_stage2`).
+///
+/// Entry formats (`entries` separated by `;`, fields separated by `|`):
+/// - `bit|<bit_idx>|<name>|<cp_and_char:both|cp>|<doc>`
+/// - `enum|<shift>|<width>|<name>|<EnumType>|<cp_and_char:both|cp>|<doc>`
+/// - `pair|<open_bit>|<close_bit>|<name>|<EnumType>|<Open>|<Close>|<None>|<doc>`
+#graft.decl_elab("ucd_flag_bits")
+pub fn expand_ucd_flag_bits(
+  ctx : @elab.DeclCtx,
+  site : @elab.DeclSite,
+) -> @elab.DeclOut raise @elab.ElabFail {
+  guard site is Attr(target~, args~, span~, ..) else {
+    ctx.fail(
+      "uni_gen::ucd_flag_bits must be used as an item attribute",
+      span=site.span(),
+    )
+  }
+  let parsed = ucd_flag_bits_schema().parse(args, target~)
+  parsed.record_ide(ctx, target~)
+  let raw_entries = parsed.get_str("entries").unwrap_or("")
+  let width = parsed.get_int("width").unwrap_or(16)
+  guard width > 0 && width <= 31 else {
+    ctx.fail("uni_gen::ucd_flag_bits: width must be in 1..31", span~)
+  }
+  let require_exhaustive = parsed.get_bool("exhaustive").unwrap_or(false)
+  let source_name = parsed.get_str("source").unwrap_or("flags_cp")
+  guard !source_name.is_empty() else {
+    ctx.fail(
+      "uni_gen::ucd_flag_bits: source function name cannot be empty",
+      span~,
+    )
+  }
+  let source_id = @elab.Ident::raw(source_name)
+  let entries = split_nonempty(raw_entries, ";")
+  guard !entries.is_empty() else {
+    ctx.fail("uni_gen::ucd_flag_bits requires non-empty entries", span~)
+  }
+  let owners : Array[String] = Array::make(width, "")
+  let seen_names : Map[String, Bool] = Map([])
+  let items : Array[@elab.Quote] = []
+
+  let claim_bit = fn(bit : Int32, owner : String) -> String? {
+    if bit < 0 || bit >= width {
+      return Some(
+        "uni_gen::ucd_flag_bits: bit \{bit} for '\{owner}' is out of range 0..\{width - 1}",
+      )
+    }
+    if !owners[bit].is_empty() {
+      return Some(
+        "uni_gen::ucd_flag_bits: bit \{bit} collision between '\{owners[bit]}' and '\{owner}'",
+      )
+    }
+    owners[bit] = owner
+    None
+  }
+
+  for entry in entries {
+    let parts = split_pipe_fields(entry)
+    guard parts.length() >= 4 else {
+      ctx.fail("uni_gen::ucd_flag_bits: invalid entry '\{entry}'", span~)
+    }
+    let kind = parts[0]
+    match kind {
+      "bit" => {
+        guard parts.length() == 5 else {
+          ctx.fail(
+            "uni_gen::ucd_flag_bits: bit entry requires 5 fields in '\{entry}'",
+            span~,
+          )
+        }
+        guard @elab.parse_signed_i32(parts[1]) is Some(bit) else {
+          ctx.fail(
+            "uni_gen::ucd_flag_bits: invalid bit index '\{parts[1]}'",
+            span~,
+          )
+        }
+        let name = parts[2]
+        let mode = parts[3]
+        let doc = parts[4]
+        guard !name.is_empty() else {
+          ctx.fail("uni_gen::ucd_flag_bits: empty flag name", span~)
+        }
+        if seen_names.contains(name) {
+          ctx.fail("uni_gen::ucd_flag_bits: duplicate flag '\{name}'", span~)
+        }
+        seen_names[name] = true
+        if claim_bit(bit, name) is Some(err) {
+          ctx.fail(err, span~)
+        }
+        let cp_fn_id = @elab.Ident::raw("\{name}_cp")
+        let name_id = @elab.Ident::raw(name)
+        let cp_doc = if doc.is_empty() {
+          ""
+        } else {
+          "Returns `true` if Unicode scalar value `cp` has \{doc}."
+        }
+        items.push(
+          doc_item(
+            cp_doc,
+            @graft.quote! {
+              pub fn $cp_fn_id(cp : Int32) -> Bool {
+                ($source_id(cp) & (1 << $bit)) != 0
+              }
+            },
+          ),
+        )
+
+        if mode == "both" {
+          let ch_doc = if doc.is_empty() {
+            ""
+          } else {
+            "Returns `true` if `ch` has \{doc}."
+          }
+          items.push(
+            doc_item(
+              ch_doc,
+              @graft.quote! {
+                pub fn $name_id(ch : Char) -> Bool {
+                  $cp_fn_id(ch.to_int())
+                }
+              },
+            ),
+          )
+        } else if mode != "cp" {
+          ctx.fail(
+            "uni_gen::ucd_flag_bits: invalid mode '\{mode}' for '\{name}' (expected 'both' or 'cp')",
+            span~,
+          )
+        }
+      }
+      "enum" => {
+        guard parts.length() == 7 else {
+          ctx.fail(
+            "uni_gen::ucd_flag_bits: enum entry requires 7 fields in '\{entry}'",
+            span~,
+          )
+        }
+        guard @elab.parse_signed_i32(parts[1]) is Some(shift) else {
+          ctx.fail("uni_gen::ucd_flag_bits: invalid shift '\{parts[1]}'", span~)
+        }
+        guard @elab.parse_signed_i32(parts[2]) is Some(bits) && bits > 0 else {
+          ctx.fail(
+            "uni_gen::ucd_flag_bits: invalid bit width '\{parts[2]}'",
+            span~,
+          )
+        }
+        let name = parts[3]
+        let ret_ty = parts[4]
+        let mode = parts[5]
+        let doc = parts[6]
+        if seen_names.contains(name) {
+          ctx.fail("uni_gen::ucd_flag_bits: duplicate flag '\{name}'", span~)
+        }
+        seen_names[name] = true
+        for b in shift..<(shift + bits) {
+          if claim_bit(b, name) is Some(err) {
+            ctx.fail(err, span~)
+          }
+        }
+        let mask = (1 << bits) - 1
+        let cp_fn_id = @elab.Ident::raw("\{name}_cp")
+        let name_id = @elab.Ident::raw(name)
+        let ret_id = @elab.Ident::raw(ret_ty)
+        let cp_doc = if doc.is_empty() {
+          ""
+        } else {
+          "Returns \{doc} for Unicode scalar value `cp`."
+        }
+        items.push(
+          doc_item(
+            cp_doc,
+            @graft.quote! {
+              pub fn $cp_fn_id(cp : Int32) -> $ret_id {
+                $ret_id::from_code(($source_id(cp) >> $shift) & $mask)
+              }
+            },
+          ),
+        )
+
+        if mode == "both" {
+          let ch_doc = if doc.is_empty() {
+            ""
+          } else {
+            "Returns \{doc} for `ch`."
+          }
+          items.push(
+            doc_item(
+              ch_doc,
+              @graft.quote! {
+                pub fn $name_id(ch : Char) -> $ret_id {
+                  $cp_fn_id(ch.to_int())
+                }
+              },
+            ),
+          )
+        } else if mode != "cp" {
+          ctx.fail(
+            "uni_gen::ucd_flag_bits: invalid mode '\{mode}' for '\{name}'",
+            span~,
+          )
+        }
+      }
+      "pair" => {
+        guard parts.length() == 9 else {
+          ctx.fail(
+            "uni_gen::ucd_flag_bits: pair entry requires 9 fields in '\{entry}'",
+            span~,
+          )
+        }
+        guard @elab.parse_signed_i32(parts[1]) is Some(b_open) else {
+          ctx.fail(
+            "uni_gen::ucd_flag_bits: invalid open bit '\{parts[1]}'",
+            span~,
+          )
+        }
+        guard @elab.parse_signed_i32(parts[2]) is Some(b_close) else {
+          ctx.fail(
+            "uni_gen::ucd_flag_bits: invalid close bit '\{parts[2]}'",
+            span~,
+          )
+        }
+        let name = parts[3]
+        let ret_ty = parts[4]
+        let open_ctor = parts[5]
+        let close_ctor = parts[6]
+        let none_ctor = parts[7]
+        let doc = parts[8]
+        if seen_names.contains(name) {
+          ctx.fail("uni_gen::ucd_flag_bits: duplicate flag '\{name}'", span~)
+        }
+        seen_names[name] = true
+        if claim_bit(b_open, "\{name}(open)") is Some(err) {
+          ctx.fail(err, span~)
+        }
+        if claim_bit(b_close, "\{name}(close)") is Some(err) {
+          ctx.fail(err, span~)
+        }
+        let cp_fn_id = @elab.Ident::raw("\{name}_cp")
+        let name_id = @elab.Ident::raw(name)
+        let ret_id = @elab.Ident::raw(ret_ty)
+        let open_id = @elab.Ident::raw(open_ctor)
+        let close_id = @elab.Ident::raw(close_ctor)
+        let none_id = @elab.Ident::raw(none_ctor)
+        let cp_doc = if doc.is_empty() {
+          ""
+        } else {
+          "Returns \{doc} for Unicode scalar value `cp`."
+        }
+        items.push(
+          doc_item(
+            cp_doc,
+            @graft.quote! {
+              pub fn $cp_fn_id(cp : Int32) -> $ret_id {
+                let f = $source_id(cp)
+                if (f & (1 << $b_open)) != 0 {
+                  $open_id
+                } else if (f & (1 << $b_close)) != 0 {
+                  $close_id
+                } else {
+                  $none_id
+                }
+              }
+            },
+          ),
+        )
+
+        let ch_doc = if doc.is_empty() {
+          ""
+        } else {
+          "Returns \{doc} for `ch`."
+        }
+        items.push(
+          doc_item(
+            ch_doc,
+            @graft.quote! {
+              pub fn $name_id(ch : Char) -> $ret_id {
+                $cp_fn_id(ch.to_int())
+              }
+            },
+          ),
+        )
+      }
+      other =>
+        ctx.fail(
+          "uni_gen::ucd_flag_bits: unknown entry kind '\{other}' (expected bit|enum|pair)",
+          span~,
+        )
+    }
+  }
+  if require_exhaustive {
+    for b in 0..<width {
+      if owners[b].is_empty() {
+        ctx.fail(
+          "uni_gen::ucd_flag_bits: exhaustive=true failed — bit \{b} is unassigned",
+          span~,
+        )
+      }
+    }
+  }
+  @elab.DeclOut::items(
+    @elab.Quote::items(items),
+    detail="ucd_flag_bits(\{entries.length()} entries, \{width}b)",
+  )
+}

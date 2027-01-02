@@ -1,0 +1,227 @@
+///|
+test "e2e: @unicode.ascii, @unicode.nfc, @unicode.nfkc compile-time literal tags" {
+  let a : @text.NormStr[@text.Ascii] = @unicode.ascii$|hello_ascii_0123
+  assert_eq(a.as_str(), "hello_ascii_0123")
+
+  let nfc_lit : @text.NormStr[@text.Nfc] = @unicode.nfc$"cafe\u{0301}"
+  assert_eq(nfc_lit.as_str(), "café")
+  assert_true(@norm.is_nfc(nfc_lit.as_str()))
+
+  let nfc_hangul : @text.NormStr[@text.Nfc] = @unicode.nfc$"\u{1100}\u{1161}\u{11A8}"
+  assert_eq(nfc_hangul.as_str(), "각")
+
+  let nfkc_lit : @text.NormStr[@text.Nfkc] = @unicode.nfkc$|ﬁ²Ａ
+  assert_eq(nfkc_lit.as_str(), "fi2A")
+  assert_true(@norm.is_nfkc(nfkc_lit.as_str()))
+
+  // Zero-cost type-level upcast from @text.Ascii -> @text.Nfc and @text.Nfkc -> @text.Nfc
+  let from_ascii : @text.NormStr[@text.Nfc] = @text.norm_as(a)
+  assert_eq(from_ascii.as_str(), "hello_ascii_0123")
+  let from_nfkc : @text.NormStr[@text.Nfc] = @text.norm_as(nfkc_lit)
+  assert_eq(from_nfkc.as_str(), "fi2A")
+}
+
+///|
+test "e2e: @unicode.safe_str compile-time Trojan Source audit" {
+  let ok : String = @unicode.safe_str$|Safe UTF-8: Hello 世界 שלום مرحبا 🌍
+  assert_eq(ok, "Safe UTF-8: Hello 世界 שלום مرحبا 🌍")
+}
+
+///|
+test "e2e: @unicode.char_class! compiles ASCII bitmasks + non-ASCII @ucd checks" {
+  let is_ident = @unicode.char_class!("Lu | Ll | Nd | '_' | '0'..'9'")
+  assert_true(is_ident('A'))
+  assert_true(is_ident('z'))
+  assert_true(is_ident('7'))
+  assert_true(is_ident('_'))
+  assert_true(!is_ident('-'))
+  assert_true(!is_ident(' '))
+  assert_true(is_ident('é'))
+  assert_true(is_ident('Ω'))
+  assert_true(is_ident('٣')) // Arabic-Indic Digit Three (Nd)
+  assert_true(!is_ident('中')) // Lo, not Lu|Ll|Nd
+  assert_true(!is_ident('€'))
+
+  // Pure ASCII class (no @ucd calls in lowered code)
+  let is_hex = @unicode.char_class!("'0'..'9' | 'a'..'f' | 'A'..'F'")
+  assert_true(is_hex('0'))
+  assert_true(is_hex('9'))
+  assert_true(is_hex('a'))
+  assert_true(is_hex('F'))
+  assert_true(!is_hex('g'))
+  assert_true(!is_hex('é'))
+
+  // Set difference & intersection
+  let non_ascii_letter = @unicode.char_class!("L & !Ascii")
+  assert_true(!non_ascii_letter('A'))
+  assert_true(non_ascii_letter('é'))
+  assert_true(non_ascii_letter('中'))
+  assert_true(!non_ascii_letter('1'))
+
+  // Exhaustive ASCII parity check against @ucd for White_Space, Emoji, Cased, Case_Ignorable, Soft_Dotted
+  let is_ws = @unicode.char_class!("White_Space")
+  let is_emoji = @unicode.char_class!("Emoji")
+  let is_cased = @unicode.char_class!("Cased")
+  let is_ci = @unicode.char_class!("Case_Ignorable")
+  let is_sd = @unicode.char_class!("Soft_Dotted")
+  let is_lu = @unicode.char_class!("Lu")
+  let is_ll = @unicode.char_class!("Ll")
+  let is_nd = @unicode.char_class!("Nd")
+  let is_p = @unicode.char_class!("P")
+  for cp in 0..<128 {
+    let ch = cp.unsafe_to_char()
+    assert_eq(is_ws(ch), @ucd.is_white_space_cp(cp))
+    assert_eq(is_emoji(ch), @ucd.is_emoji_cp(cp))
+    assert_eq(is_cased(ch), @ucd.is_cased_cp(cp))
+    assert_eq(is_ci(ch), @ucd.is_case_ignorable_cp(cp))
+    assert_eq(is_sd(ch), @ucd.is_soft_dotted_cp(cp))
+    assert_eq(is_lu(ch), @ucd.general_category_cp(cp) == Lu)
+    assert_eq(is_ll(ch), @ucd.general_category_cp(cp) == Ll)
+    assert_eq(is_nd(ch), @ucd.general_category_cp(cp) == Nd)
+    let gc = @ucd.general_category_cp(cp)
+    let expect_p = match gc {
+      Pc | Pd | Ps | Pe | Pi | Pf | Po => true
+      _ => false
+    }
+    assert_eq(is_p(ch), expect_p)
+  }
+}
+
+///|
+test "e2e: @unicode.width_const! compile-time display width folding" {
+  let w1 : Int32 = @unicode.width_const!("你好A")
+  assert_eq(w1, 5)
+  assert_eq(w1, @width.str_width("你好A"))
+
+  let w2 : Int32 = @unicode.width_const!("👨‍👩‍👧‍👦🇯🇵e\u{0301}")
+  assert_eq(w2, 5)
+  assert_eq(w2, @width.str_width("👨‍👩‍👧‍👦🇯🇵e\u{0301}"))
+
+  let w3 : Int32 = @unicode.width_const!("±", ambiguous="wide")
+  assert_eq(w3, 2)
+  assert_eq(w3, @width.str_width("±", ambiguous=Wide))
+
+  let w_empty : Int32 = @unicode.width_const!("")
+  assert_eq(w_empty, 0)
+}
+
+///|
+test "e2e: edge cases (empty literals, negation, difference, CJK range)" {
+  let empty_ascii : @text.NormStr[@text.Ascii] = @unicode.ascii$""
+  let empty_nfc : @text.NormStr[@text.Nfc] = @unicode.nfc$""
+  let empty_nfkc : @text.NormStr[@text.Nfkc] = @unicode.nfkc$""
+  let empty_safe : String = @unicode.safe_str$""
+  assert_eq(empty_ascii.as_str(), "")
+  assert_eq(empty_nfc.as_str(), "")
+  assert_eq(empty_nfkc.as_str(), "")
+  assert_eq(empty_safe, "")
+
+  let is_cjk = @unicode.char_class!("'\u{4E00}'..'\u{9FFF}'")
+  assert_true(is_cjk('中'))
+  assert_true(!is_cjk('A'))
+
+  let non_space_ws = @unicode.char_class!("White_Space - ' '")
+  assert_true(!non_space_ws(' '))
+  assert_true(non_space_ws('\t'))
+  assert_true(non_space_ws('\n'))
+  assert_true(non_space_ws('\u{00A0}'))
+
+  let non_ctrl = @unicode.char_class!("!Cc")
+  assert_true(!non_ctrl('\u{0000}'))
+  assert_true(!non_ctrl('\u{007F}'))
+  assert_true(non_ctrl('A'))
+  assert_true(non_ctrl('中'))
+
+  // Quoted escapes (\b, \") in tags and char_class!
+  let ascii_esc : @text.NormStr[@text.Ascii] = @unicode.ascii$"a\b\"c"
+  assert_eq(ascii_esc.as_str().length(), 4)
+  assert_eq(ascii_esc.as_str().code_unit_at(1).to_int(), 0x08)
+  assert_eq(ascii_esc.as_str().code_unit_at(2).to_int(), 0x22)
+  let safe_esc : String = @unicode.safe_str$"line1\b\"ok\""
+  assert_eq(safe_esc.code_unit_at(5).to_int(), 0x08)
+  assert_eq(safe_esc.code_unit_at(6).to_int(), 0x22)
+  let is_bs = @unicode.char_class!("'\\b' | '\\t'")
+  assert_true(is_bs('\u{08}'))
+  assert_true(is_bs('\t'))
+  assert_true(!is_bs('a'))
+}
+
+///|
+test "e2e: @unicode.nfd and @unicode.nfkd compile-time literal tags" {
+  let nfd_lit : @text.NormStr[@text.Nfd] = @unicode.nfd$|café
+  assert_eq(nfd_lit.as_str(), "cafe\u{0301}")
+  assert_true(@norm.is_nfd(nfd_lit.as_str()))
+
+  let nfkd_lit : @text.NormStr[@text.Nfkd] = @unicode.nfkd$|ﬁ²é
+  assert_eq(nfkd_lit.as_str(), "fi2e\u{0301}")
+  assert_true(@norm.is_nfkd(nfkd_lit.as_str()))
+}
+
+///|
+test "e2e: @unicode.char_class! extended UCD properties and UTR #25 MathClass parity" {
+  let is_math = @unicode.char_class!("Math")
+  let is_alpha = @unicode.char_class!("Alphabetic")
+  let is_lower = @unicode.char_class!("Lowercase")
+  let is_upper = @unicode.char_class!("Uppercase")
+  let is_xids = @unicode.char_class!("XID_Start")
+  let is_xidc = @unicode.char_class!("XID_Continue")
+  let is_psyn = @unicode.char_class!("Pattern_Syntax")
+  let is_pws = @unicode.char_class!("Pattern_White_Space")
+  let is_dia = @unicode.char_class!("Diacritic")
+  let is_dash = @unicode.char_class!("Dash")
+  let is_qm = @unicode.char_class!("Quotation_Mark")
+  let is_hex = @unicode.char_class!("Hex_Digit")
+  let is_ahex = @unicode.char_class!("ASCII_Hex_Digit")
+  let is_mc_rel = @unicode.char_class!("Math_Relation")
+  let is_mc_bin = @unicode.char_class!("Math_Binary")
+  let is_mc_delim = @unicode.char_class!(
+    "Math_Opening | Math_Closing | Math_Fence",
+  )
+  let is_mc_large = @unicode.char_class!("Math_Large")
+  let is_mc_vary = @unicode.char_class!("Math_Vary")
+  let is_mc_punct = @unicode.char_class!("Math_Punctuation")
+  let is_mc_norm = @unicode.char_class!("Math_Normal")
+  let is_mc_alpha = @unicode.char_class!("Math_Alphabetic")
+
+  // Exhaustive ASCII 0..127 parity check against @ucd
+  for cp in 0..<128 {
+    let ch = cp.unsafe_to_char()
+    assert_eq(is_math(ch), @ucd.is_math_cp(cp))
+    assert_eq(is_alpha(ch), @ucd.is_alphabetic_cp(cp))
+    assert_eq(is_lower(ch), @ucd.is_lowercase_cp(cp))
+    assert_eq(is_upper(ch), @ucd.is_uppercase_cp(cp))
+    assert_eq(is_xids(ch), @ucd.is_xid_start_cp(cp))
+    assert_eq(is_xidc(ch), @ucd.is_xid_continue_cp(cp))
+    assert_eq(is_psyn(ch), @ucd.is_pattern_syntax_cp(cp))
+    assert_eq(is_pws(ch), @ucd.is_pattern_white_space_cp(cp))
+    assert_eq(is_dia(ch), @ucd.is_diacritic_cp(cp))
+    assert_eq(is_dash(ch), @ucd.is_dash_cp(cp))
+    assert_eq(is_qm(ch), @ucd.is_quotation_mark_cp(cp))
+    assert_eq(is_hex(ch), @ucd.is_hex_digit_cp(cp))
+    assert_eq(is_ahex(ch), @ucd.is_ascii_hex_digit_cp(cp))
+    let mc = @ucd.math_class_cp(cp)
+    assert_eq(is_mc_rel(ch), mc == Some(Relation))
+    assert_eq(is_mc_bin(ch), mc == Some(Binary))
+    assert_eq(
+      is_mc_delim(ch),
+      mc == Some(Opening) || mc == Some(Closing) || mc == Some(Fence),
+    )
+    assert_eq(is_mc_large(ch), mc == Some(Large))
+    assert_eq(is_mc_vary(ch), mc == Some(Vary))
+    assert_eq(is_mc_punct(ch), mc == Some(Punctuation))
+    assert_eq(is_mc_norm(ch), mc == Some(Normal))
+    assert_eq(is_mc_alpha(ch), mc == Some(Alphabetic))
+  }
+
+  // Non-ASCII checks
+  assert_true(is_math('∑'))
+  assert_true(is_mc_large('∑'))
+  assert_true(is_mc_rel('≤'))
+  assert_true(is_mc_bin('×'))
+  assert_true(is_mc_delim('⟨'))
+  assert_true(is_mc_delim('‖'))
+  assert_true(!is_mc_delim('×'))
+  assert_true(is_xids('α'))
+  assert_true(is_hex('Ｆ'))
+  assert_true(!is_ahex('Ｆ'))
+}

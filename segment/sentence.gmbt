@@ -1,0 +1,203 @@
+///|
+fn sb_is_parasep(p : SentenceBreakProperty) -> Bool {
+  p == Sep || p == CR || p == LF
+}
+
+///|
+fn sb_is_saterm(p : SentenceBreakProperty) -> Bool {
+  p == STerm || p == ATerm
+}
+
+///|
+fn sb_is_ignored(p : SentenceBreakProperty) -> Bool {
+  p == Extend || p == Format
+}
+
+///|
+/// Computes UAX #29 Sentence Boundaries (SB1–SB999) for a slice of Unicode
+/// scalar values. Returns an array of length `cps.length() + 1` where
+/// `breaks[i]` marks a sentence boundary before scalar index `i`.
+/// Empty input returns `[]`.
+pub fn sentence_breaks_cps(cps : ArrayView[Int32]) -> Array[Bool] {
+  let n = cps.length()
+  if n == 0 {
+    return []
+  }
+  let raw : Array[SentenceBreakProperty] = Array(capacity=n)
+  for cp in cps {
+    raw.push(sentence_break_property_cp(cp))
+  }
+  let eff_idx = Array::make(n, -1)
+  let mut last_non_ign = -1
+  for i in 0..<n {
+    if !sb_is_ignored(raw[i]) {
+      last_non_ign = i
+    }
+    eff_idx[i] = last_non_ign
+  }
+  let prev_eff = fn(pos : Int32) -> Int32 {
+    if pos <= 0 {
+      -1
+    } else {
+      eff_idx[pos - 1]
+    }
+  }
+  let next_eff = fn(pos : Int32) -> Int32 {
+    let mut k = pos
+    while k < n && sb_is_ignored(raw[k]) {
+      k += 1
+    }
+    if k < n {
+      k
+    } else {
+      -1
+    }
+  }
+  let breaks = Array::make(n + 1, false)
+  breaks[0] = true // SB1
+  breaks[n] = true // SB2
+  for i in 1..<n {
+    let r_prev = raw[i - 1]
+    let r_cur = raw[i]
+    let is_break = if r_prev == CR && r_cur == LF {
+      false // SB3
+    } else if sb_is_parasep(r_prev) {
+      true // SB4
+    } else if sb_is_ignored(r_cur) {
+      false // SB5
+    } else {
+      let p1 = prev_eff(i)
+      if p1 < 0 {
+        false
+      } else {
+        let lp = raw[p1]
+        let rp = r_cur
+        let p2 = prev_eff(p1)
+        let n1 = next_eff(i + 1)
+        if lp == ATerm && rp == Numeric {
+          false // SB6
+        } else if p2 >= 0 &&
+          (raw[p2] == Upper || raw[p2] == Lower) &&
+          lp == ATerm &&
+          rp == Upper {
+          false // SB7
+        } else {
+          // Helper: check SB8 pattern: ATerm Close* Sp* (¬(OLetter|Upper|Lower|ParaSep|SATerm))* Lower
+          let mut match_sb8 = false
+          if rp == Lower {
+            let mut k = p1
+            while k >= 0 {
+              let pk = raw[k]
+              if pk == OLetter ||
+                pk == Upper ||
+                pk == Lower ||
+                sb_is_parasep(pk) ||
+                sb_is_saterm(pk) {
+                break
+              }
+              k = prev_eff(k)
+            }
+            if k >= 0 && raw[k] == ATerm {
+              match_sb8 = true
+            } else {
+              // Walk back across Sp*, then Close*
+              let mut j = p1
+              while j >= 0 &&
+                !(raw[j] == OLetter ||
+                  raw[j] == Upper ||
+                  raw[j] == Lower ||
+                  sb_is_parasep(raw[j]) ||
+                  sb_is_saterm(raw[j])) {
+                j = prev_eff(j)
+              }
+              while j >= 0 && raw[j] == Sp {
+                j = prev_eff(j)
+              }
+              while j >= 0 && raw[j] == Close {
+                j = prev_eff(j)
+              }
+              if j >= 0 && raw[j] == ATerm {
+                match_sb8 = true
+              }
+            }
+          }
+          // Helper: walk back over Sp* then Close* to test SATerm (SB9/SB10/SB11)
+          let mut j_sp = p1
+          let mut saw_sp = false
+          while j_sp >= 0 && raw[j_sp] == Sp {
+            saw_sp = true
+            j_sp = prev_eff(j_sp)
+          }
+          let mut j_cl = j_sp
+          let mut saw_close = false
+          while j_cl >= 0 && raw[j_cl] == Close {
+            saw_close = true
+            j_cl = prev_eff(j_cl)
+          }
+          let prev_is_saterm = j_cl >= 0 && sb_is_saterm(raw[j_cl])
+          let prev_is_aterm = j_cl >= 0 && raw[j_cl] == ATerm
+          let _ = n1
+          if match_sb8 && !saw_sp && !saw_close {
+            false // SB8 (simplified check handled below properly)
+          } else if prev_is_aterm &&
+            (raw[p1] == ATerm || saw_close || saw_sp) &&
+            ({
+              // SB8: ATerm Close* Sp* (¬(OLetter | Upper | Lower | ParaSep | SATerm))* Lower
+              let mut ok = false
+              let mut m = i
+              while m < n {
+                let rm = raw[m]
+                if sb_is_ignored(rm) {
+                  m += 1
+                  continue
+                }
+                if rm == Lower {
+                  ok = true
+                  break
+                }
+                if rm == OLetter ||
+                  rm == Upper ||
+                  sb_is_parasep(rm) ||
+                  sb_is_saterm(rm) {
+                  break
+                }
+                m += 1
+              }
+              ok
+            }) {
+            false // SB8
+          } else if prev_is_saterm && (rp == SContinue || sb_is_saterm(rp)) {
+            false // SB8a
+          } else if prev_is_saterm &&
+            !saw_sp &&
+            (rp == Close || rp == Sp || sb_is_parasep(rp)) {
+            false // SB9
+          } else if prev_is_saterm && (rp == Sp || sb_is_parasep(rp)) {
+            false // SB10
+          } else if prev_is_saterm {
+            true // SB11
+          } else {
+            false // SB998
+          }
+        }
+      }
+    }
+    breaks[i] = is_break
+  }
+  breaks
+}
+
+///|
+/// Streaming iterator over UAX #29 sentence segments.
+#@uni_gen.segment_iter(
+  mode="buffered",
+  breaks_fn="sentence_breaks_cps",
+  slices_fn="sentences",
+  boundaries_fn="sentence_boundaries",
+  noun="sentence segment",
+)
+struct SentenceIter {
+  text : StringView
+  boundaries : Array[Int32]
+  mut idx : Int32
+}

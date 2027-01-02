@@ -1,0 +1,43 @@
+// Generated file, DON'T EDIT IT
+package "graft-contrib/unicode/case"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn caseless_eq(StringView, StringView) -> Bool
+
+pub fn simple_casefold_cp(Int32) -> Int32
+
+pub fn simple_lowercase_cp(Int32) -> Int32
+
+pub fn simple_titlecase_cp(Int32) -> Int32
+
+pub fn simple_uppercase_cp(Int32) -> Int32
+
+pub fn to_casefold(StringView, locale? : CaseLocale) -> String
+
+pub fn to_casefold_simple(StringView) -> String
+
+pub fn to_lowercase(StringView, locale? : CaseLocale) -> String
+
+pub fn to_titlecase(StringView, locale? : CaseLocale) -> String
+
+pub fn to_uppercase(StringView, locale? : CaseLocale) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum CaseLocale {
+  Root
+  Turkish
+  Lithuanian
+  Dutch
+  Greek
+}
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,913 @@
+///|
+/// Phantom form marker: pure 7-bit ASCII (`U+0000..=U+007F`).
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct Ascii {}
+
+///|
+/// Phantom form marker: Unicode Normalization Form C (UAX #15).
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct Nfc {}
+
+///|
+/// Phantom form marker: Unicode Normalization Form D (UAX #15).
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct Nfd {}
+
+///|
+/// Phantom form marker: Unicode Normalization Form KC (UAX #15).
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct Nfkc {}
+
+///|
+/// Phantom form marker: Unicode Normalization Form KD (UAX #15).
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct Nfkd {}
+
+///|
+/// Phantom form marker: Unicode full case-folded (`CaseLocale::Root`).
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct CaseFolded {}
+
+///|
+/// Phantom form marker: UAX #15 Stream-Safe Text (at most 30 consecutive
+/// non-starters after canonical decomposition).
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct StreamSafe {}
+
+///|
+/// Compile-time normalization relation tag: identical source and target forms
+/// (zero runtime work).
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct NormIdentity {}
+
+///|
+/// Compile-time normalization relation tag: mathematically guaranteed
+/// subsumption (`Ascii -> Nfc/Nfd/Nfkc/Nfkd/StreamSafe`, `Nfkc -> Nfc`,
+/// `Nfkd -> Nfd`; zero runtime work).
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct NormZeroCostUpcast {}
+
+///|
+/// Compile-time normalization relation tag: ASCII-only case-folding fast path
+/// (lowercases `'A'..'Z'` with zero UCD table lookups).
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct NormAsciiCaseFold {}
+
+///|
+/// Compile-time normalization relation tag: compose-only fast path for already
+/// canonically decomposed inputs (`Nfd -> Nfc`, `Nfkd -> Nfkc`, `Nfkd -> Nfc`),
+/// skipping canonical decomposition and reordering completely.
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct NormComposeOnly {}
+
+///|
+/// Compile-time normalization relation tag: general normalization pass.
+#valtype
+#derive(Eq, Hash, Debug)
+pub(all) struct NormFullPass {}
+
+///|
+/// Phantom-typed Unicode string whose normalization invariant
+/// is statically tracked by form marker `F`.
+///
+/// In MoonBit, single-element tuple structs are guaranteed unboxed at runtime
+/// (identical representation to `String`, zero wrapper allocation). The tuple
+/// constructor is intentionally private so external callers cannot forge
+/// invalid normalization invariants. Construct values via
+/// `NormStr::from_ascii`, `normalize`, `check_norm`, `empty_norm`, or
+/// compile-time-verified `unicode/plugin` string tags (`@unicode.ascii$|...`,
+/// `@unicode.nfc$|...`, `@unicode.nfkc$|...`).
+#warnings("-unused_type_variable")
+#derive(Eq, Hash, Debug)
+pub struct NormStr[F](String)
+
+///|
+/// Returns the underlying `String` without copying.
+pub fn[F] NormStr::as_str(self : NormStr[F]) -> String {
+  self.0
+}
+
+///|
+/// Returns a `StringView` over the underlying normalized text.
+pub fn[F] NormStr::as_view(self : NormStr[F]) -> StringView {
+  self.0 [:]
+}
+
+///|
+/// Returns the UTF-16 code unit length of the underlying string.
+pub fn[F] NormStr::length(self : NormStr[F]) -> Int32 {
+  self.0.length()
+}
+
+///|
+/// Returns `true` iff the underlying string is empty.
+pub fn[F] NormStr::is_empty(self : NormStr[F]) -> Bool {
+  self.0.is_empty()
+}
+
+///|
+/// Zero-allocation check whether every code unit in `text` is pure 7-bit ASCII.
+#doc(hidden)
+pub fn norm_is_ascii_view(text : StringView) -> Bool {
+  let len = text.length()
+  for i in 0..<len {
+    if text.code_unit_at(i).to_int() >= 0x80 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Constructs a `NormStr[Ascii]` iff every code unit in `s` is pure 7-bit ASCII
+/// (`U+0000..=U+007F`). Zero allocation on both success and failure.
+pub fn NormStr::from_ascii(s : String) -> NormStr[Ascii]? {
+  if norm_is_ascii_view(s[:]) {
+    Some(NormStr(s))
+  } else {
+    None
+  }
+}
+
+///|
+/// Constructs a `NormStr[Ascii]` from a `StringView` iff every code unit is
+/// pure 7-bit ASCII (`U+0000..=U+007F`).
+pub fn NormStr::from_ascii_view(s : StringView) -> NormStr[Ascii]? {
+  if norm_is_ascii_view(s) {
+    Some(NormStr(s.to_owned()))
+  } else {
+    None
+  }
+}
+
+///|
+/// Macro-verified unchecked constructor for compile-time-validated ASCII
+/// literals emitted by `unicode/plugin` (`@unicode.ascii$|...`).
+///
+/// Safety contract: `raw` MUST contain only scalars in `U+0000..=U+007F`.
+#doc(hidden)
+pub fn NormStr::unsafe_from_verified_ascii(raw : String) -> NormStr[Ascii] {
+  NormStr(raw)
+}
+
+///|
+/// Macro-verified unchecked constructor for compile-time-normalized NFC
+/// literals emitted by `unicode/plugin` (`@unicode.nfc$|...`).
+///
+/// Safety contract: `raw` MUST already satisfy `@norm.is_nfc(raw[:])`.
+#doc(hidden)
+pub fn NormStr::unsafe_from_verified_nfc(raw : String) -> NormStr[Nfc] {
+  NormStr(raw)
+}
+
+///|
+/// Macro-verified unchecked constructor for compile-time-normalized NFKC
+/// literals emitted by `unicode/plugin` (`@unicode.nfkc$|...`).
+///
+/// Safety contract: `raw` MUST already satisfy `@norm.is_nfkc(raw[:])`.
+#doc(hidden)
+pub fn NormStr::unsafe_from_verified_nfkc(raw : String) -> NormStr[Nfkc] {
+  NormStr(raw)
+}
+
+///|
+/// Internal unchecked wrappers used by monomorphized algebra functions in
+/// `unicode/text` after proving the form invariant. Concrete return types keep
+/// cross-package monomorphized code free of unresolved type variables.
+#doc(hidden)
+pub fn NormStr::unsafe_wrap_nfd(raw : String) -> NormStr[Nfd] {
+  NormStr(raw)
+}
+
+///|
+#doc(hidden)
+pub fn NormStr::unsafe_wrap_nfkd(raw : String) -> NormStr[Nfkd] {
+  NormStr(raw)
+}
+
+///|
+#doc(hidden)
+pub fn NormStr::unsafe_wrap_casefolded(raw : String) -> NormStr[CaseFolded] {
+  NormStr(raw)
+}
+
+///|
+#doc(hidden)
+pub fn NormStr::unsafe_wrap_stream_safe(raw : String) -> NormStr[StreamSafe] {
+  NormStr(raw)
+}
+
+///|
+#graft.monomorph
+fn[To] wrap_verified(raw : String) -> NormStr[To] {
+  #inline match To {
+    Ascii => NormStr::unsafe_from_verified_ascii(raw)
+    Nfc => NormStr::unsafe_from_verified_nfc(raw)
+    Nfd => NormStr::unsafe_wrap_nfd(raw)
+    Nfkc => NormStr::unsafe_from_verified_nfkc(raw)
+    Nfkd => NormStr::unsafe_wrap_nfkd(raw)
+    CaseFolded => NormStr::unsafe_wrap_casefolded(raw)
+    StreamSafe => NormStr::unsafe_wrap_stream_safe(raw)
+    _ =>
+      @graft.compile_error!("unicode/text: invalid normalization form marker")
+  }
+}
+
+///|
+/// Internal runtime helpers kept `#doc(hidden) pub` so cross-package
+/// `#graft.monomorph` instantiations never require callers to import
+/// `ucd`, `norm`, or `case`.
+#doc(hidden)
+pub fn norm_to_nfc_raw(text : StringView) -> String {
+  @norm.nfc(text)
+}
+
+///|
+#doc(hidden)
+pub fn norm_to_nfd_raw(text : StringView) -> String {
+  @norm.nfd(text)
+}
+
+///|
+#doc(hidden)
+pub fn norm_to_nfkc_raw(text : StringView) -> String {
+  @norm.nfkc(text)
+}
+
+///|
+#doc(hidden)
+pub fn norm_to_nfkd_raw(text : StringView) -> String {
+  @norm.nfkd(text)
+}
+
+///|
+#doc(hidden)
+pub fn norm_to_casefold_raw(text : StringView) -> String {
+  @case.to_casefold(text)
+}
+
+///|
+#doc(hidden)
+pub fn norm_to_stream_safe_raw(text : StringView) -> String {
+  @norm.stream_safe(text)
+}
+
+///|
+#doc(hidden)
+pub fn norm_is_nfc_raw(text : StringView) -> Bool {
+  @norm.is_nfc(text)
+}
+
+///|
+#doc(hidden)
+pub fn norm_is_nfd_raw(text : StringView) -> Bool {
+  @norm.is_nfd(text)
+}
+
+///|
+#doc(hidden)
+pub fn norm_is_nfkc_raw(text : StringView) -> Bool {
+  @norm.is_nfkc(text)
+}
+
+///|
+#doc(hidden)
+pub fn norm_is_nfkd_raw(text : StringView) -> Bool {
+  @norm.is_nfkd(text)
+}
+
+///|
+#doc(hidden)
+pub fn norm_is_casefolded_raw(text : StringView) -> Bool {
+  @case.to_casefold(text) == text.to_owned()
+}
+
+///|
+#doc(hidden)
+pub fn norm_is_stream_safe_raw(text : StringView) -> Bool {
+  @norm.stream_safe(text) == text.to_owned()
+}
+
+///|
+/// ASCII-only case-folding fast path (zero UCD table lookups, zero allocation
+/// when no `'A'..'Z'` occurs).
+#doc(hidden)
+pub fn norm_ascii_casefold_raw(s : String) -> String {
+  let len = s.length()
+  let mut has_upper = false
+  for i in 0..<len {
+    let cu = s.code_unit_at(i).to_int()
+    if cu >= 0x41 && cu <= 0x5A {
+      has_upper = true
+      break
+    }
+  }
+  if !has_upper {
+    return s
+  }
+  let sb = StringBuilder(capacity=len)
+  for i in 0..<len {
+    let cu = s.code_unit_at(i).to_int()
+    if cu >= 0x41 && cu <= 0x5A {
+      sb.write_char((cu + 32).unsafe_to_char())
+    } else {
+      sb.write_char(cu.unsafe_to_char())
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// Compose-only fast path for inputs already guaranteed to be in NFD or NFKD:
+/// checks `nfc_quick_check == Yes` for O(n) zero-alloc no-op, otherwise calls
+/// `@norm.compose_decomposed_cps` directly (avoiding a redundant second
+/// quick-check scan and skipping canonical decomposition and reordering).
+#doc(hidden)
+pub fn norm_compose_decomposed_raw(s : String) -> String {
+  if @norm.nfc_quick_check(s[:]) == Yes {
+    return s
+  }
+  let cps : Array[Int32] = Array(capacity=s.length())
+  for ch in s {
+    cps.push(ch.to_int())
+  }
+  let composed = @norm.compose_decomposed_cps(cps[:])
+  let sb = StringBuilder(capacity=composed.length())
+  for cp in composed {
+    sb.write_char(cp.unsafe_to_char())
+  }
+  sb.to_string()
+}
+
+///|
+fn is_surrogate_join(a : String, b : String) -> Bool {
+  if a.is_empty() || b.is_empty() {
+    return false
+  }
+  let last = a.code_unit_at(a.length() - 1).to_int()
+  let first = b.code_unit_at(0).to_int()
+  last >= 0xD800 && last <= 0xDBFF && first >= 0xDC00 && first <= 0xDFFF
+}
+
+///|
+/// Finds the start offset in `a` of the last code unit strictly below `cutoff`
+/// (`0xC0` for canonical forms, `0xA0` for compatibility forms), or `0` if none.
+/// Because every scalar `< cutoff` has `ccc == 0`, no decomposition, and cannot
+/// compose with any preceding character, `a[:p]` is isolated from `a[p:] + b`.
+fn find_left_barrier(a : String, cutoff : Int32) -> Int32 {
+  let mut i = a.length() - 1
+  while i >= 0 {
+    if a.code_unit_at(i).to_int() < cutoff {
+      return i
+    }
+    i -= 1
+  }
+  0
+}
+
+///|
+/// Finds the start offset in `b` of the first code unit strictly below `cutoff`,
+/// or `b.length()` if none. Because every scalar `< cutoff` has `ccc == 0` and
+/// cannot combine with anything before it, `b[q:]` is isolated from `a + b[:q]`.
+fn find_right_barrier(b : String, cutoff : Int32) -> Int32 {
+  let len = b.length()
+  let mut i = 0
+  while i < len {
+    if b.code_unit_at(i).to_int() < cutoff {
+      return i
+    }
+    i += 1
+  }
+  len
+}
+
+///|
+fn concat_with_boundary(
+  a : String,
+  b : String,
+  cutoff : Int32,
+  normalize_mid : (StringView) -> String,
+) -> String {
+  if a.is_empty() {
+    return b
+  }
+  if b.is_empty() {
+    return a
+  }
+  if !is_surrogate_join(a, b) && b.code_unit_at(0).to_int() < cutoff {
+    return a + b
+  }
+  let p = find_left_barrier(a, cutoff)
+  let q = find_right_barrier(b, cutoff)
+  let mid_in = a[p:a.length()].to_owned() + b[0:q].to_owned()
+  let mid = normalize_mid(mid_in[:])
+  let sb = StringBuilder(capacity=p + mid.length() + (b.length() - q))
+  if p > 0 {
+    sb.write_view(a[0:p])
+  }
+  sb.write_string(mid)
+  if q < b.length() {
+    sb.write_view(b[q:b.length()])
+  }
+  sb.to_string()
+}
+
+///|
+fn first_scalar_of(s : String) -> Int32 {
+  let u1 = s.code_unit_at(0).to_int()
+  if u1 >= 0xD800 && u1 <= 0xDBFF && s.length() >= 2 {
+    let u2 = s.code_unit_at(1).to_int()
+    if u2 >= 0xDC00 && u2 <= 0xDFFF {
+      return 0x10000 + ((u1 - 0xD800) << 10) + (u2 - 0xDC00)
+    }
+  }
+  u1
+}
+
+///|
+#doc(hidden)
+pub fn norm_concat_nfc_raw(a : String, b : String) -> String {
+  concat_with_boundary(a, b, 0xC0, fn(v) { @norm.nfc(v) })
+}
+
+///|
+#doc(hidden)
+pub fn norm_concat_nfkc_raw(a : String, b : String) -> String {
+  concat_with_boundary(a, b, 0xA0, fn(v) { @norm.nfkc(v) })
+}
+
+///|
+#doc(hidden)
+pub fn norm_concat_nfd_raw(a : String, b : String) -> String {
+  if a.is_empty() {
+    return b
+  }
+  if b.is_empty() {
+    return a
+  }
+  if !is_surrogate_join(a, b) {
+    let first = first_scalar_of(b)
+    if first < 0xC0 || @ucd.combining_class_cp(first) == 0 {
+      return a + b
+    }
+  }
+  concat_with_boundary(a, b, 0xC0, fn(v) { @norm.nfd(v) })
+}
+
+///|
+#doc(hidden)
+pub fn norm_concat_nfkd_raw(a : String, b : String) -> String {
+  if a.is_empty() {
+    return b
+  }
+  if b.is_empty() {
+    return a
+  }
+  if !is_surrogate_join(a, b) {
+    let first = first_scalar_of(b)
+    if first < 0xA0 || @ucd.combining_class_cp(first) == 0 {
+      return a + b
+    }
+  }
+  concat_with_boundary(a, b, 0xA0, fn(v) { @norm.nfkd(v) })
+}
+
+///|
+#doc(hidden)
+pub fn norm_concat_casefolded_raw(a : String, b : String) -> String {
+  if a.is_empty() {
+    return b
+  }
+  if b.is_empty() {
+    return a
+  }
+  if !is_surrogate_join(a, b) {
+    return a + b
+  }
+  @case.to_casefold((a + b)[:])
+}
+
+///|
+#doc(hidden)
+pub fn norm_concat_stream_safe_raw(a : String, b : String) -> String {
+  concat_with_boundary(a, b, 0xC0, fn(v) { @norm.stream_safe(v) })
+}
+
+///|
+/// Compile-time Match Type encoding the mathematical UAX #15 subsumption and
+/// transition lattice across all 7 Unicode normalization forms.
+///
+/// - `F -> F`: `NormIdentity` (zero runtime work)
+/// - `Ascii -> Nfc | Nfd | Nfkc | Nfkd | StreamSafe`: `NormZeroCostUpcast`
+/// - `Nfkc -> Nfc`, `Nfkd -> Nfd`: `NormZeroCostUpcast`
+/// - `Ascii -> CaseFolded`: `NormAsciiCaseFold` (ASCII-only, no UCD lookups)
+/// - `Nfd -> Nfc`, `Nfkd -> Nfkc`, `Nfkd -> Nfc`: `NormComposeOnly` (skips
+///   decomposition and canonical reordering)
+/// - `non-Ascii -> Ascii`: `CompileError[...]` (use fallible `try_as_ascii`)
+/// - General valid pairs: `NormFullPass`
+pub type NormRelation[From, To] = match (From, To) {
+  // Reflexive identity (zero runtime work)
+  (Ascii, Ascii) => NormIdentity
+  (Nfc, Nfc) => NormIdentity
+  (Nfd, Nfd) => NormIdentity
+  (Nfkc, Nfkc) => NormIdentity
+  (Nfkd, Nfkd) => NormIdentity
+  (CaseFolded, CaseFolded) => NormIdentity
+  (StreamSafe, StreamSafe) => NormIdentity
+  // Proven UAX #15 zero-cost mathematical upcasts
+  (Ascii, Nfc) => NormZeroCostUpcast
+  (Ascii, Nfd) => NormZeroCostUpcast
+  (Ascii, Nfkc) => NormZeroCostUpcast
+  (Ascii, Nfkd) => NormZeroCostUpcast
+  (Ascii, StreamSafe) => NormZeroCostUpcast
+  (Nfkc, Nfc) => NormZeroCostUpcast
+  (Nfkd, Nfd) => NormZeroCostUpcast
+  // ASCII-only fast case-folding (uppercase A-Z must still fold)
+  (Ascii, CaseFolded) => NormAsciiCaseFold
+  // Compose-only fast paths (input is already canonically decomposed & ordered)
+  (Nfd, Nfc) => NormComposeOnly
+  (Nfkd, Nfkc) => NormComposeOnly
+  (Nfkd, Nfc) => NormComposeOnly
+  // Fallible narrowing to Ascii is rejected at compile time for infallible `norm_as`
+  (
+    Nfc,
+    Ascii,
+  ) => CompileError["cannot infallibly convert NormStr[Nfc] to NormStr[Ascii]; use try_as_ascii instead"]
+  (
+    Nfd,
+    Ascii,
+  ) => CompileError["cannot infallibly convert NormStr[Nfd] to NormStr[Ascii]; use try_as_ascii instead"]
+  (
+    Nfkc,
+    Ascii,
+  ) => CompileError["cannot infallibly convert NormStr[Nfkc] to NormStr[Ascii]; use try_as_ascii instead"]
+  (
+    Nfkd,
+    Ascii,
+  ) => CompileError["cannot infallibly convert NormStr[Nfkd] to NormStr[Ascii]; use try_as_ascii instead"]
+  (
+    CaseFolded,
+    Ascii,
+  ) => CompileError["cannot infallibly convert NormStr[CaseFolded] to NormStr[Ascii]; use try_as_ascii instead"]
+  (
+    StreamSafe,
+    Ascii,
+  ) => CompileError["cannot infallibly convert NormStr[StreamSafe] to NormStr[Ascii]; use try_as_ascii instead"]
+  // General valid transitions
+  (Nfc, Nfd) => NormFullPass
+  (Nfc, Nfkc) => NormFullPass
+  (Nfc, Nfkd) => NormFullPass
+  (Nfc, CaseFolded) => NormFullPass
+  (Nfc, StreamSafe) => NormFullPass
+  (Nfd, Nfkc) => NormFullPass
+  (Nfd, Nfkd) => NormFullPass
+  (Nfd, CaseFolded) => NormFullPass
+  (Nfd, StreamSafe) => NormFullPass
+  (Nfkc, Nfd) => NormFullPass
+  (Nfkc, Nfkd) => NormFullPass
+  (Nfkc, CaseFolded) => NormFullPass
+  (Nfkc, StreamSafe) => NormFullPass
+  (Nfkd, CaseFolded) => NormFullPass
+  (Nfkd, StreamSafe) => NormFullPass
+  (CaseFolded, Nfc) => NormFullPass
+  (CaseFolded, Nfd) => NormFullPass
+  (CaseFolded, Nfkc) => NormFullPass
+  (CaseFolded, Nfkd) => NormFullPass
+  (CaseFolded, StreamSafe) => NormFullPass
+  (StreamSafe, Nfc) => NormFullPass
+  (StreamSafe, Nfd) => NormFullPass
+  (StreamSafe, Nfkc) => NormFullPass
+  (StreamSafe, Nfkd) => NormFullPass
+  (StreamSafe, CaseFolded) => NormFullPass
+  (
+    _,
+    _,
+  ) => CompileError["invalid Unicode normalization transition from ", From, " to ", To]
+}
+
+///|
+/// Compile-time witness permitting strictly zero-cost upcasts only (`NormIdentity`
+/// or `NormZeroCostUpcast`). Rejects any transition requiring runtime work.
+pub type ZeroCostRelation[From, To] = match NormRelation[From, To] {
+  NormIdentity => NormIdentity
+  NormZeroCostUpcast => NormZeroCostUpcast
+  _ => CompileError["NormStr[", From, "] cannot be zero-cost upcast to NormStr[", To, "]; use norm_as instead"]
+}
+
+///|
+/// Compile-time equality witness for `norm_eq[A, B]`: reduces to `Bool` when
+/// `A == B` across valid normalization forms, and emits a crisp `CompileError`
+/// on mismatched forms.
+pub type SameNormForm[A, B] = match (A, B) {
+  (Ascii, Ascii) => Bool
+  (Nfc, Nfc) => Bool
+  (Nfd, Nfd) => Bool
+  (Nfkc, Nfkc) => Bool
+  (Nfkd, Nfkd) => Bool
+  (CaseFolded, CaseFolded) => Bool
+  (StreamSafe, StreamSafe) => Bool
+  (
+    _,
+    _,
+  ) => CompileError["cannot compare NormStr[", A, "] with NormStr[", B, "] without normalizing"]
+}
+
+///|
+/// Compile-time ordering witness for `norm_cmp[A, B]`: reduces to `Int32` when
+/// `A == B` across valid normalization forms, and emits a crisp `CompileError`
+/// on mismatched forms.
+pub type SameNormOrder[A, B] = match (A, B) {
+  (Ascii, Ascii) => Int32
+  (Nfc, Nfc) => Int32
+  (Nfd, Nfd) => Int32
+  (Nfkc, Nfkc) => Int32
+  (Nfkd, Nfkd) => Int32
+  (CaseFolded, CaseFolded) => Int32
+  (StreamSafe, StreamSafe) => Int32
+  (
+    _,
+    _,
+  ) => CompileError["cannot compare NormStr[", A, "] with NormStr[", B, "] without normalizing"]
+}
+
+///|
+/// Returns the empty string typed at any valid normalization form `F`.
+#graft.monomorph
+pub fn[F] empty_norm() -> NormStr[F] {
+  #inline match F {
+    Ascii => NormStr::unsafe_from_verified_ascii("")
+    Nfc => NormStr::unsafe_from_verified_nfc("")
+    Nfd => NormStr::unsafe_wrap_nfd("")
+    Nfkc => NormStr::unsafe_from_verified_nfkc("")
+    Nfkd => NormStr::unsafe_wrap_nfkd("")
+    CaseFolded => NormStr::unsafe_wrap_casefolded("")
+    StreamSafe => NormStr::unsafe_wrap_stream_safe("")
+    _ => @graft.compile_error!("unicode/text::empty_norm: invalid form marker")
+  }
+}
+
+///|
+/// Normalizes arbitrary `text` into target form `F` (`Nfc`, `Nfd`, `Nfkc`,
+/// `Nfkd`, `CaseFolded`, or `StreamSafe`). Rejects `Ascii` and invalid markers
+/// at compile time.
+#graft.monomorph
+pub fn[F] normalize(text : StringView) -> NormStr[F] {
+  #inline match F {
+    Nfc => NormStr::unsafe_from_verified_nfc(norm_to_nfc_raw(text))
+    Nfd => NormStr::unsafe_wrap_nfd(norm_to_nfd_raw(text))
+    Nfkc => NormStr::unsafe_from_verified_nfkc(norm_to_nfkc_raw(text))
+    Nfkd => NormStr::unsafe_wrap_nfkd(norm_to_nfkd_raw(text))
+    CaseFolded => NormStr::unsafe_wrap_casefolded(norm_to_casefold_raw(text))
+    StreamSafe =>
+      NormStr::unsafe_wrap_stream_safe(norm_to_stream_safe_raw(text))
+    Ascii =>
+      @graft.compile_error!(
+        "cannot infallibly normalize arbitrary text to Ascii; use NormStr::from_ascii instead",
+      )
+    _ => @graft.compile_error!("unicode/text::normalize: invalid form marker")
+  }
+}
+
+///|
+/// Validates whether `text` already satisfies normalization form `F` without
+/// modifying it. Returns `Some(NormStr[F])` iff the invariant holds.
+#graft.monomorph
+pub fn[F] check_norm(text : String) -> NormStr[F]? {
+  #inline match F {
+    Ascii =>
+      if norm_is_ascii_view(text[:]) {
+        Some(NormStr::unsafe_from_verified_ascii(text))
+      } else {
+        None
+      }
+    Nfc =>
+      if norm_is_nfc_raw(text[:]) {
+        Some(NormStr::unsafe_from_verified_nfc(text))
+      } else {
+        None
+      }
+    Nfd =>
+      if norm_is_nfd_raw(text[:]) {
+        Some(NormStr::unsafe_wrap_nfd(text))
+      } else {
+        None
+      }
+    Nfkc =>
+      if norm_is_nfkc_raw(text[:]) {
+        Some(NormStr::unsafe_from_verified_nfkc(text))
+      } else {
+        None
+      }
+    Nfkd =>
+      if norm_is_nfkd_raw(text[:]) {
+        Some(NormStr::unsafe_wrap_nfkd(text))
+      } else {
+        None
+      }
+    CaseFolded =>
+      if norm_is_casefolded_raw(text[:]) {
+        Some(NormStr::unsafe_wrap_casefolded(text))
+      } else {
+        None
+      }
+    StreamSafe =>
+      if norm_is_stream_safe_raw(text[:]) {
+        Some(NormStr::unsafe_wrap_stream_safe(text))
+      } else {
+        None
+      }
+    _ => @graft.compile_error!("unicode/text::check_norm: invalid form marker")
+  }
+}
+
+///|
+/// Attempts to narrow any `NormStr[F]` to `NormStr[Ascii]`. Compiles to a
+/// zero-cost `Some(s)` when `F == Ascii`, and scans for `< 0x80` otherwise.
+#graft.monomorph
+pub fn[F] try_as_ascii(s : NormStr[F]) -> NormStr[Ascii]? {
+  #inline match F {
+    Ascii => Some(NormStr::unsafe_from_verified_ascii(s.as_str()))
+    Nfc => NormStr::from_ascii(s.as_str())
+    Nfd => NormStr::from_ascii(s.as_str())
+    Nfkc => NormStr::from_ascii(s.as_str())
+    Nfkd => NormStr::from_ascii(s.as_str())
+    CaseFolded => NormStr::from_ascii(s.as_str())
+    StreamSafe => NormStr::from_ascii(s.as_str())
+    _ =>
+      @graft.compile_error!("unicode/text::try_as_ascii: invalid form marker")
+  }
+}
+
+///|
+/// Strictly zero-cost compile-time upcast (`F -> F`, `Ascii -> Nfc/Nfd/Nfkc/
+/// Nfkd/StreamSafe`, `Nfkc -> Nfc`, `Nfkd -> Nfd`). Emits a `CompileError` if
+/// the transition would require any runtime work.
+#graft.monomorph
+pub fn[From, To] norm_upcast(s : NormStr[From]) -> NormStr[To] {
+  #inline match ZeroCostRelation[From, To] {
+    NormIdentity => wrap_verified[To](s.as_str())
+    NormZeroCostUpcast => wrap_verified[To](s.as_str())
+    _ => @graft.compile_error!("not a zero-cost normalization upcast")
+  }
+}
+
+///|
+/// Converts `NormStr[From]` to `NormStr[To]` selecting the minimal provably
+/// sound algorithm at compile time via `NormRelation[From, To]`:
+/// - `NormIdentity` / `NormZeroCostUpcast`: zero runtime work
+/// - `NormAsciiCaseFold`: ASCII-only lowercase (no UCD lookups)
+/// - `NormComposeOnly`: compose-only fast path (no decomposition/reordering)
+/// - `NormFullPass`: full normalization pass to `To`
+#graft.monomorph
+pub fn[From, To] norm_as(s : NormStr[From]) -> NormStr[To] {
+  #inline match NormRelation[From, To] {
+    NormIdentity => wrap_verified[To](s.as_str())
+    NormZeroCostUpcast => wrap_verified[To](s.as_str())
+    NormAsciiCaseFold => wrap_verified[To](norm_ascii_casefold_raw(s.as_str()))
+    NormComposeOnly =>
+      wrap_verified[To](norm_compose_decomposed_raw(s.as_str()))
+    NormFullPass => normalize[To](s.as_view())
+    _ => @graft.compile_error!("invalid normalization transition")
+  }
+}
+
+///|
+/// Type-safe equality on two `NormStr` values of identical normalization form.
+/// Compiles directly to `a.as_str() == b.as_str()`, and rejects mismatched
+/// forms at compile time with `CompileError[...]`.
+#graft.monomorph
+pub fn[A, B] norm_eq(a : NormStr[A], b : NormStr[B]) -> SameNormForm[A, B] {
+  #inline match SameNormForm[A, B] {
+    Bool => a.as_str() == b.as_str()
+    _ => @graft.compile_error!("mismatched normalization forms")
+  }
+}
+
+///|
+/// Type-safe lexicographic code-unit ordering on two `NormStr` values of
+/// identical normalization form. Rejects mismatched forms at compile time.
+#graft.monomorph
+pub fn[A, B] norm_cmp(a : NormStr[A], b : NormStr[B]) -> SameNormOrder[A, B] {
+  #inline match SameNormOrder[A, B] {
+    Int32 => a.as_str().compare(b.as_str())
+    _ => @graft.compile_error!("mismatched normalization forms")
+  }
+}
+
+///|
+/// Compares two `NormStr` values of potentially different forms by converting
+/// each side into `Target` via its compile-time optimal `NormRelation` path.
+#graft.monomorph
+pub fn[Target, A, B] norm_eq_as(a : NormStr[A], b : NormStr[B]) -> Bool {
+  let lhs : NormStr[Target] = norm_as[A, Target](a)
+  let rhs : NormStr[Target] = norm_as[B, Target](b)
+  lhs.as_str() == rhs.as_str()
+}
+
+///|
+/// Sound normalization-preserving concatenation of two `NormStr[F]` values.
+///
+/// - `Ascii + Ascii`: O(1) direct concatenation with zero boundary checks.
+/// - `CaseFolded + CaseFolded`: O(1) direct concatenation (guarding surrogate joins).
+/// - `Nfc` / `Nfkc` / `Nfd` / `Nfkd` / `StreamSafe`: O(1) fast path when the
+///   right operand starts at a safe starter barrier, otherwise re-normalizes
+///   only the minimal cross-boundary window.
+#graft.monomorph
+pub fn[F] concat_norm(a : NormStr[F], b : NormStr[F]) -> NormStr[F] {
+  #inline match F {
+    Ascii => NormStr::unsafe_from_verified_ascii(a.as_str() + b.as_str())
+    Nfc =>
+      NormStr::unsafe_from_verified_nfc(
+        norm_concat_nfc_raw(a.as_str(), b.as_str()),
+      )
+    Nfd => NormStr::unsafe_wrap_nfd(norm_concat_nfd_raw(a.as_str(), b.as_str()))
+    Nfkc =>
+      NormStr::unsafe_from_verified_nfkc(
+        norm_concat_nfkc_raw(a.as_str(), b.as_str()),
+      )
+    Nfkd =>
+      NormStr::unsafe_wrap_nfkd(norm_concat_nfkd_raw(a.as_str(), b.as_str()))
+    CaseFolded =>
+      NormStr::unsafe_wrap_casefolded(
+        norm_concat_casefolded_raw(a.as_str(), b.as_str()),
+      )
+    StreamSafe =>
+      NormStr::unsafe_wrap_stream_safe(
+        norm_concat_stream_safe_raw(a.as_str(), b.as_str()),
+      )
+    _ => @graft.compile_error!("unicode/text::concat_norm: invalid form marker")
+  }
+}
+
+///|
+/// Appends a pure-ASCII suffix onto any `NormStr[F]`.
+///
+/// Because every ASCII scalar `< 0x80` has `ccc == 0`, no decomposition, and
+/// cannot combine with any preceding scalar, appending ASCII preserves `Ascii`,
+/// `Nfc`, `Nfd`, `Nfkc`, `Nfkd`, and `StreamSafe` in O(1) with zero boundary
+/// inspection. For `CaseFolded`, applies the ASCII-only lowercase fast path.
+#graft.monomorph
+pub fn[F] append_ascii(a : NormStr[F], suffix : NormStr[Ascii]) -> NormStr[F] {
+  #inline match F {
+    Ascii => NormStr::unsafe_from_verified_ascii(a.as_str() + suffix.as_str())
+    Nfc => NormStr::unsafe_from_verified_nfc(a.as_str() + suffix.as_str())
+    Nfd => NormStr::unsafe_wrap_nfd(a.as_str() + suffix.as_str())
+    Nfkc => NormStr::unsafe_from_verified_nfkc(a.as_str() + suffix.as_str())
+    Nfkd => NormStr::unsafe_wrap_nfkd(a.as_str() + suffix.as_str())
+    StreamSafe => NormStr::unsafe_wrap_stream_safe(a.as_str() + suffix.as_str())
+    CaseFolded =>
+      NormStr::unsafe_wrap_casefolded(
+        a.as_str() + norm_ascii_casefold_raw(suffix.as_str()),
+      )
+    _ =>
+      @graft.compile_error!("unicode/text::append_ascii: invalid form marker")
+  }
+}
+
+///|
+/// Prepends a pure-ASCII prefix onto any `NormStr[F]`.
+///
+/// Unlike `append_ascii`, prepending ASCII onto `Nfc` / `Nfkc` is NOT always a
+/// no-op (e.g. `"e" + "\u{0301}"` must compose to `"é"`), so this dispatches
+/// through the sound boundary-aware `concat_norm`.
+#graft.monomorph
+pub fn[F] prepend_ascii(prefix : NormStr[Ascii], b : NormStr[F]) -> NormStr[F] {
+  #inline match F {
+    Ascii => NormStr::unsafe_from_verified_ascii(prefix.as_str() + b.as_str())
+    CaseFolded =>
+      NormStr::unsafe_wrap_casefolded(
+        norm_ascii_casefold_raw(prefix.as_str()) + b.as_str(),
+      )
+    Nfc =>
+      NormStr::unsafe_from_verified_nfc(
+        norm_concat_nfc_raw(prefix.as_str(), b.as_str()),
+      )
+    Nfd =>
+      NormStr::unsafe_wrap_nfd(norm_concat_nfd_raw(prefix.as_str(), b.as_str()))
+    Nfkc =>
+      NormStr::unsafe_from_verified_nfkc(
+        norm_concat_nfkc_raw(prefix.as_str(), b.as_str()),
+      )
+    Nfkd =>
+      NormStr::unsafe_wrap_nfkd(
+        norm_concat_nfkd_raw(prefix.as_str(), b.as_str()),
+      )
+    StreamSafe =>
+      NormStr::unsafe_wrap_stream_safe(
+        norm_concat_stream_safe_raw(prefix.as_str(), b.as_str()),
+      )
+    _ =>
+      @graft.compile_error!("unicode/text::prepend_ascii: invalid form marker")
+  }
+}

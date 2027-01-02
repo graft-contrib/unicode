@@ -1,0 +1,22 @@
+import {
+  "graft-contrib/unicode/ucd",
+  "graft-contrib/unicode/norm",
+  "graft-contrib/unicode/segment",
+  "graft-contrib/unicode/width",
+  "graft-contrib/unicode/case",
+  "graft-contrib/unicode/linebreak",
+  "graft-contrib/unicode/bidi",
+}
+
+import {
+  "graft-contrib/unicode/norm",
+  "graft-contrib/unicode/segment",
+  "graft-contrib/unicode/width",
+  "graft-contrib/unicode/case",
+  "graft-contrib/unicode/linebreak",
+  "graft-contrib/unicode/bidi",
+} for "test"
+
+pkgtype(kind: "library")
+
+supported_targets = "all"

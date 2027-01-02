@@ -1,0 +1,74 @@
+// Generated file, DON'T EDIT IT
+package "graft-contrib/unicode/norm"
+
+import {
+  "graft-contrib/unicode/ucd",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn canonical_decomposition(Char) -> Array[Char]?
+
+pub fn canonical_decomposition_cp(Int32) -> Array[Int32]?
+
+pub fn compatibility_decomposition_cp(Int32) -> (@ucd.DecompositionType, Array[Int32])?
+
+pub fn compose_char_pair(Char, Char) -> Char?
+
+pub fn compose_decomposed(StringView) -> String
+
+pub fn compose_decomposed_cps(ArrayView[Int32]) -> Array[Int32]
+
+pub fn compose_pair_cp(Int32, Int32) -> Int32?
+
+pub fn decompose_canonical_cp(Int32) -> Array[Int32]
+
+pub fn decompose_compat_cp(Int32) -> Array[Int32]
+
+pub fn is_nfc(StringView) -> Bool
+
+pub fn is_nfd(StringView) -> Bool
+
+pub fn is_nfkc(StringView) -> Bool
+
+pub fn is_nfkd(StringView) -> Bool
+
+pub fn nfc(StringView) -> String
+
+pub fn nfc_cps(ArrayView[Int32]) -> Array[Int32]
+
+pub fn nfc_quick_check(StringView) -> QuickCheck
+
+pub fn nfd(StringView) -> String
+
+pub fn nfd_cps(ArrayView[Int32]) -> Array[Int32]
+
+pub fn nfd_quick_check(StringView) -> QuickCheck
+
+pub fn nfkc(StringView) -> String
+
+pub fn nfkc_cps(ArrayView[Int32]) -> Array[Int32]
+
+pub fn nfkc_quick_check(StringView) -> QuickCheck
+
+pub fn nfkd(StringView) -> String
+
+pub fn nfkd_cps(ArrayView[Int32]) -> Array[Int32]
+
+pub fn nfkd_quick_check(StringView) -> QuickCheck
+
+pub fn stream_safe(StringView) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, Hash, @debug.Debug)
+pub(all) enum QuickCheck {
+  Yes
+  No
+  Maybe
+}
+
+// Type aliases
+
+// Traits

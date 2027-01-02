@@ -1,0 +1,16 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "graft-contrib/unicode/ucd",
+  "graft-contrib/unicode/norm",
+  "graft-contrib/unicode/segment",
+  "graft-contrib/unicode/linebreak",
+  "graft-contrib/unicode/bidi",
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "native"

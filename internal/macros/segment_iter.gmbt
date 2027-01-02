@@ -1,0 +1,262 @@
+///|
+/// Compile-time `graft/vm` macro generating UAX #29 segmentation iterator methods
+/// (`new`, `next`, `next_slice`, `iter`, plus `offset` for streaming cursors)
+/// and optional UTF-16 slice/boundary collectors (`words`/`word_boundaries`,
+/// `sentences`/`sentence_boundaries`) for `GraphemeIter`, `WordIter`, and
+/// `SentenceIter`.
+fn segment_iter_schema() -> @schema.AttrSchema {
+  @schema.AttrSchema::new(
+    "segment_iter",
+    keys=[
+      @schema.AttrKeySpec::new(
+        "mode",
+        Enum(choices=["streaming", "buffered"]),
+        required=true,
+        doc="Iterator mode (`streaming` or `buffered`)",
+      ),
+      @schema.AttrKeySpec::new("noun", Str, doc="Human-readable segment noun"),
+      @schema.AttrKeySpec::new(
+        "next_boundary",
+        Str,
+        doc="Next-boundary function for streaming mode",
+      ),
+      @schema.AttrKeySpec::new(
+        "boundaries_fn",
+        Str,
+        doc="Boundary collector function for buffered mode",
+      ),
+      @schema.AttrKeySpec::new(
+        "breaks_fn",
+        Str,
+        doc="Code-point break predicate function for buffered mode",
+      ),
+      @schema.AttrKeySpec::new(
+        "slices_fn",
+        Str,
+        doc="Slice collector function for buffered mode",
+      ),
+    ],
+  )
+}
+
+///|
+fn doc_item(doc : String, item : @elab.Quote) -> @elab.Quote {
+  if doc.is_empty() {
+    item
+  } else {
+    let d = @elab.Quote::doc(doc)
+    @graft.quote! { $(d)$(item) }
+  }
+}
+
+///|
+#graft.decl_elab("segment_iter")
+pub fn expand_segment_iter(
+  ctx : @elab.DeclCtx,
+  site : @elab.DeclSite,
+) -> @elab.DeclOut raise @elab.ElabFail {
+  guard site is Attr(target=Struct(sv), args~, span~, ..) else {
+    ctx.fail(
+      "uni_gen::segment_iter must be attached to a struct",
+      span=site.span(),
+    )
+  }
+  let ty = sv.name
+  let ty_id = @elab.Ident::raw(ty)
+  let parsed = segment_iter_schema().parse(args, target=Struct(sv))
+  parsed.record_ide(ctx, target=Struct(sv))
+  let mode = parsed.get_str("mode").unwrap_or("")
+  let noun = parsed.get_str("noun").unwrap_or("segment")
+  let items : Array[@elab.Quote] = []
+
+  match mode {
+    "streaming" => {
+      let next_fn = parsed.get_str("next_boundary").unwrap_or("")
+      guard !next_fn.is_empty() else {
+        ctx.fail(
+          "uni_gen::segment_iter(mode=\"streaming\") on '\{ty}' requires next_boundary",
+          span~,
+        )
+      }
+      let next_id = @elab.Ident::raw(next_fn)
+      items.push(
+        doc_item(
+          "Creates a streaming iterator over \{noun}s in `text`.",
+          @graft.quote! {
+            pub fn $ty_id::new(text : StringView) -> $ty_id {
+              { text, pos: 0, }
+            }
+          },
+        ),
+      )
+      items.push(
+        doc_item(
+          "Returns the current UTF-16 code unit offset of the cursor.",
+          @graft.quote! {
+            pub fn $ty_id::offset(self : $ty_id) -> Int32 {
+              self.pos
+            }
+          },
+        ),
+      )
+      items.push(
+        doc_item(
+          "Returns the next \{noun} range `(start_utf16, end_utf16)`, or `None` at EOF.",
+          @graft.quote! {
+            pub fn $ty_id::next(self : $ty_id) -> (Int32, Int32)? {
+              match $next_id(self.text, self.pos) {
+                Some(end) => {
+                  let start = self.pos
+                  self.pos = end
+                  Some((start, end))
+                }
+                None => None
+              }
+            }
+          },
+        ),
+      )
+    }
+    "buffered" => {
+      let boundaries_fn = parsed.get_str("boundaries_fn").unwrap_or("")
+      guard !boundaries_fn.is_empty() else {
+        ctx.fail(
+          "uni_gen::segment_iter(mode=\"buffered\") on '\{ty}' requires boundaries_fn",
+          span~,
+        )
+      }
+      let boundaries_id = @elab.Ident::raw(boundaries_fn)
+      let breaks_fn = parsed.get_str("breaks_fn").unwrap_or("")
+      let slices_fn = parsed.get_str("slices_fn").unwrap_or("")
+      if !breaks_fn.is_empty() && !slices_fn.is_empty() {
+        let breaks_id = @elab.Ident::raw(breaks_fn)
+        let slices_id = @elab.Ident::raw(slices_fn)
+        items.push(
+          doc_item(
+            "Splits `text` into UAX #29 \{noun}s as `StringView` slices.",
+            @graft.quote! {
+              pub fn $slices_id(text : StringView) -> Array[StringView] {
+                let len = text.length()
+                if len == 0 {
+                  return []
+                }
+                let cps : Array[Int32] = Array(capacity=len)
+                let offs : Array[Int32] = Array(capacity=len + 1)
+                let mut off = 0
+                for ch in text {
+                  let cp = ch.to_int()
+                  cps.push(cp)
+                  offs.push(off)
+                  off += if cp > 0xFFFF { 2 } else { 1 }
+                }
+                offs.push(off)
+                let breaks = $breaks_id(cps[:])
+                let out : Array[StringView] = []
+                let mut start = 0
+                for i in 1..<cps.length() {
+                  if breaks[i] {
+                    out.push(text[offs[start]:offs[i]])
+                    start = i
+                  }
+                }
+                out.push(text[offs[start]:off])
+                out
+              }
+            },
+          ),
+        )
+        items.push(
+          doc_item(
+            "Returns UTF-16 code unit boundary offsets for UAX #29 \{noun} boundaries in\n`text`, including `0` and `text.length()`. Empty input returns `[]`.",
+            @graft.quote! {
+              pub fn $boundaries_id(text : StringView) -> Array[Int32] {
+                let len = text.length()
+                if len == 0 {
+                  return []
+                }
+                let cps : Array[Int32] = Array(capacity=len)
+                let offs : Array[Int32] = Array(capacity=len + 1)
+                let mut off = 0
+                for ch in text {
+                  let cp = ch.to_int()
+                  cps.push(cp)
+                  offs.push(off)
+                  off += if cp > 0xFFFF { 2 } else { 1 }
+                }
+                offs.push(off)
+                let breaks = $breaks_id(cps[:])
+                let out : Array[Int32] = []
+                for i in 0..<=cps.length() {
+                  if breaks[i] {
+                    out.push(offs[i])
+                  }
+                }
+                out
+              }
+            },
+          ),
+        )
+      }
+      items.push(
+        doc_item(
+          "Creates a streaming iterator over UAX #29 \{noun}s in `text`.",
+          @graft.quote! {
+            pub fn $ty_id::new(text : StringView) -> $ty_id {
+              { text, boundaries: $boundaries_id(text), idx: 0, }
+            }
+          },
+        ),
+      )
+      items.push(
+        doc_item(
+          "Returns the next \{noun} range `(start_utf16, end_utf16)`, or `None` at EOF.",
+          @graft.quote! {
+            pub fn $ty_id::next(self : $ty_id) -> (Int32, Int32)? {
+              if self.idx + 1 >= self.boundaries.length() {
+                return None
+              }
+              let s = self.boundaries[self.idx]
+              let e = self.boundaries[self.idx + 1]
+              self.idx += 1
+              Some((s, e))
+            }
+          },
+        ),
+      )
+    }
+    other =>
+      ctx.fail(
+        "uni_gen::segment_iter on '\{ty}': unsupported mode '\{other}' (expected streaming|buffered)",
+        span~,
+      )
+  }
+
+  items.push(
+    doc_item(
+      "Returns the next \{noun} `StringView` slice, or `None` at EOF.",
+      @graft.quote! {
+        pub fn $ty_id::next_slice(self : $ty_id) -> StringView? {
+          match self.next() {
+            Some((s, e)) => Some(self.text[s:e])
+            None => None
+          }
+        }
+      },
+    ),
+  )
+  items.push(
+    doc_item(
+      "Lazy `Iter` yielding \{noun} `(start_utf16, end_utf16)` ranges.",
+      @graft.quote! {
+        pub fn $ty_id::iter(self : $ty_id) -> Iter[(Int32, Int32)] {
+          Iter(() => self.next())
+        }
+      },
+    ),
+  )
+
+  @elab.DeclOut::items(
+    @elab.Quote::items(items),
+    detail="segment_iter(\{ty}, mode=\{mode})",
+  )
+}

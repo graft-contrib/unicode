@@ -1,0 +1,533 @@
+///|
+const BLOCK_SHIFT : Int32 = 7
+
+///|
+const BLOCK_MASK : Int32 = 0x7F
+
+///|
+const MAX_CP : Int32 = 0x10FFFF
+
+///|
+#@uni_gen.ucd_trie_accessors(
+  char_fn=false,
+  entries="grapheme_break_property|gbp|GraphemeBreakProperty|UAX #29 `Grapheme_Cluster_Break`;word_break_property|wbp|WordBreakProperty|UAX #29 `Word_Break`;sentence_break_property|sbp|SentenceBreakProperty|UAX #29 `Sentence_Break`",
+)
+fn trie_u8(stage1 : Bytes, stage2 : Bytes, cp : Int32) -> Int32 {
+  if cp < 0 || cp > MAX_CP {
+    return 0
+  }
+  let bidx = cp >> BLOCK_SHIFT << 1
+  let block = stage1[bidx].to_int() | (stage1[bidx + 1].to_int() << 8)
+  stage2[(block << BLOCK_SHIFT) | (cp & BLOCK_MASK)].to_int()
+}
+
+///|
+/// Fast check for printable ASCII (0x20..0x7E) or common CJK unified ideographs
+/// that always form standalone single-codepoint grapheme clusters when adjacent.
+fn is_simple_standalone_cp(cp : Int32) -> Bool {
+  (cp >= 0x20 && cp <= 0x7E) || (cp >= 0x4E00 && cp <= 0x9FFF)
+}
+
+///|
+/// Computes UAX #29 Extended Grapheme Cluster boundaries (GB1–GB999, including
+/// GB9c `Indic_Conjunct_Break`, GB11 `Extended_Pictographic + ZWJ`, and
+/// GB12–GB13 `Regional_Indicator` pairs) for a slice of Unicode scalar values.
+///
+/// Returns an array of length `cps.length() + 1` where `breaks[i] == true`
+/// means a grapheme cluster boundary exists before index `i`.
+/// For empty input, returns `[]`.
+pub fn grapheme_breaks_cps(cps : ArrayView[Int32]) -> Array[Bool] {
+  let n = cps.length()
+  if n == 0 {
+    return []
+  }
+  let breaks = Array::make(n + 1, false)
+  breaks[0] = true // GB1
+  breaks[n] = true // GB2
+  // GB9c state (Unicode 18.0.0): InCB=Linker [InCB=Extend InCB=Linker]* × InCB=Consonant
+  let mut incb_linker_seen = @ucd.indic_conjunct_break_cp(cps[0]) == Linker
+  // GB11 state: 0=None, 1=SawExtPict, 2=SawZWJ
+  let mut gb11_state = if @ucd.is_extended_pictographic_cp(cps[0]) {
+    1
+  } else {
+    0
+  }
+  // GB12/GB13 state: consecutive RI count
+  let mut prev_p = grapheme_break_property_cp(cps[0])
+  let mut ri_count = if prev_p == Regional_Indicator { 1 } else { 0 }
+  for i in 1..<n {
+    let cp = cps[i]
+    let p = grapheme_break_property_cp(cp)
+    let is_break = if prev_p == CR && p == LF {
+      false // GB3
+    } else if prev_p == Control || prev_p == CR || prev_p == LF {
+      true // GB4
+    } else if p == Control || p == CR || p == LF {
+      true // GB5
+    } else if prev_p == L && (p == L || p == V || p == LV || p == LVT) {
+      false // GB6
+    } else if (prev_p == LV || prev_p == V) && (p == V || p == T) {
+      false // GB7
+    } else if (prev_p == LVT || prev_p == T) && p == T {
+      false // GB8
+    } else if p == Extend || p == ZWJ {
+      false // GB9
+    } else if p == SpacingMark {
+      false // GB9a
+    } else if prev_p == Prepend {
+      false // GB9b
+    } else if incb_linker_seen &&
+      @ucd.indic_conjunct_break_cp(cp) == Consonant {
+      false // GB9c
+    } else if gb11_state == 2 && @ucd.is_extended_pictographic_cp(cp) {
+      false // GB11
+    } else if prev_p == Regional_Indicator &&
+      p == Regional_Indicator &&
+      ri_count % 2 == 1 {
+      false // GB12/GB13
+    } else {
+      true // GB999
+    }
+    breaks[i] = is_break
+    // Update GB9c state
+    let cur_incb = @ucd.indic_conjunct_break_cp(cp)
+    match cur_incb {
+      Linker => incb_linker_seen = true
+      Extend => () // preserve incb_linker_seen
+      Consonant | None => incb_linker_seen = false
+    }
+    // Update GB11 state
+    if @ucd.is_extended_pictographic_cp(cp) {
+      gb11_state = 1
+    } else if gb11_state == 1 && p == Extend {
+      gb11_state = 1
+    } else if gb11_state == 1 && p == ZWJ {
+      gb11_state = 2
+    } else {
+      gb11_state = 0
+    }
+    // Update RI count
+    if p == Regional_Indicator {
+      if is_break {
+        ri_count = 1
+      } else {
+        ri_count += 1
+      }
+    } else {
+      ri_count = 0
+    }
+    prev_p = p
+  }
+  breaks
+}
+
+///|
+/// Decodes one Unicode scalar value starting at UTF-16 code unit `off`.
+/// Returns `(scalar_value, next_utf16_offset)`. Unpaired surrogates yield
+/// their raw code unit value and advance by 1.
+fn decode_utf16_at(text : StringView, off : Int32) -> (Int32, Int32) {
+  let u1 = text.code_unit_at(off).to_int()
+  if u1 >= 0xD800 && u1 <= 0xDBFF && off + 1 < text.length() {
+    let u2 = text.code_unit_at(off + 1).to_int()
+    if u2 >= 0xDC00 && u2 <= 0xDFFF {
+      let cp = 0x10000 + ((u1 - 0xD800) << 10) + (u2 - 0xDC00)
+      return (cp, off + 2)
+    }
+  }
+  (u1, off + 1)
+}
+
+///|
+/// Decodes one Unicode scalar value ending at UTF-16 code unit `off` (`off > 0`).
+/// Returns `(scalar_value, prev_utf16_offset)`.
+fn decode_utf16_prev(text : StringView, off : Int32) -> (Int32, Int32) {
+  let u2 = text.code_unit_at(off - 1).to_int()
+  if u2 >= 0xDC00 && u2 <= 0xDFFF && off >= 2 {
+    let u1 = text.code_unit_at(off - 2).to_int()
+    if u1 >= 0xD800 && u1 <= 0xDBFF {
+      let cp = 0x10000 + ((u1 - 0xD800) << 10) + (u2 - 0xDC00)
+      return (cp, off - 2)
+    }
+  }
+  (u2, off - 1)
+}
+
+///|
+/// Returns true iff `off` sits inside a valid UTF-16 surrogate pair.
+fn is_mid_surrogate(text : StringView, off : Int32) -> Bool {
+  if off <= 0 || off >= text.length() {
+    return false
+  }
+  let u1 = text.code_unit_at(off - 1).to_int()
+  let u2 = text.code_unit_at(off).to_int()
+  u1 >= 0xD800 && u1 <= 0xDBFF && u2 >= 0xDC00 && u2 <= 0xDFFF
+}
+
+///|
+/// Zero-allocation check whether every code unit in `text` is a simple
+/// standalone BMP scalar (printable ASCII or common CJK ideograph).
+fn all_simple_standalone(text : StringView) -> Bool {
+  let len = text.length()
+  for i in 0..<len {
+    if !is_simple_standalone_cp(text.code_unit_at(i).to_int()) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Zero-allocation check whether a scalar cannot participate in multi-codepoint
+/// grapheme join rules on its right side (i.e. safe anchor to restart GB state).
+fn is_safe_gb_anchor_cp(cp : Int32) -> Bool {
+  is_simple_standalone_cp(cp)
+}
+
+///|
+/// Walks back from `offset` to find a safe UTF-16 anchor where GB9c / GB11 /
+/// GB12-13 state can be initialized without heap allocation.
+fn find_gb_anchor(text : StringView, offset : Int32) -> Int32 {
+  let mut pos = offset
+  if pos <= 0 {
+    return 0
+  }
+  if pos > text.length() {
+    pos = text.length()
+  }
+  if is_mid_surrogate(text, pos) {
+    pos -= 1
+  }
+  while pos > 0 {
+    let (cp, prev) = decode_utf16_prev(text, pos)
+    if is_safe_gb_anchor_cp(cp) {
+      return prev
+    }
+    pos = prev
+  }
+  0
+}
+
+///|
+/// Returns the next UAX #29 Extended Grapheme Cluster boundary strictly after
+/// `offset` (in UTF-16 code units), or `None` when `offset >= text.length()`.
+/// Zero heap allocations.
+pub fn next_grapheme_boundary(text : StringView, offset : Int32) -> Int32? {
+  let len = text.length()
+  if offset >= len {
+    return None
+  }
+  let off = if offset < 0 {
+    0
+  } else if is_mid_surrogate(text, offset) { offset - 1 } else { offset }
+  // O(1) zero-alloc fast path for simple standalone ASCII/CJK pairs
+  let (cp0, next0) = decode_utf16_at(text, off)
+  if next0 >= len {
+    return Some(len)
+  }
+  if is_simple_standalone_cp(cp0) {
+    let (cp1, _) = decode_utf16_at(text, next0)
+    if is_simple_standalone_cp(cp1) {
+      return Some(next0)
+    }
+  }
+  // General streaming GB1-GB999 from safe anchor (zero heap allocation)
+  let anchor = find_gb_anchor(text, off)
+  let (first_cp, pos0) = decode_utf16_at(text, anchor)
+  let mut pos = pos0
+  let mut incb_linker_seen = @ucd.indic_conjunct_break_cp(first_cp) == Linker
+  let mut gb11_state = if @ucd.is_extended_pictographic_cp(first_cp) {
+    1
+  } else {
+    0
+  }
+  let mut prev_p = grapheme_break_property_cp(first_cp)
+  let mut ri_count = if prev_p == Regional_Indicator { 1 } else { 0 }
+  while pos < len {
+    let (cp, next_pos) = decode_utf16_at(text, pos)
+    let p = grapheme_break_property_cp(cp)
+    let is_break = if prev_p == CR && p == LF {
+      false // GB3
+    } else if prev_p == Control || prev_p == CR || prev_p == LF {
+      true // GB4
+    } else if p == Control || p == CR || p == LF {
+      true // GB5
+    } else if prev_p == L && (p == L || p == V || p == LV || p == LVT) {
+      false // GB6
+    } else if (prev_p == LV || prev_p == V) && (p == V || p == T) {
+      false // GB7
+    } else if (prev_p == LVT || prev_p == T) && p == T {
+      false // GB8
+    } else if p == Extend || p == ZWJ {
+      false // GB9
+    } else if p == SpacingMark {
+      false // GB9a
+    } else if prev_p == Prepend {
+      false // GB9b
+    } else if incb_linker_seen &&
+      @ucd.indic_conjunct_break_cp(cp) == Consonant {
+      false // GB9c
+    } else if gb11_state == 2 && @ucd.is_extended_pictographic_cp(cp) {
+      false // GB11
+    } else if prev_p == Regional_Indicator &&
+      p == Regional_Indicator &&
+      ri_count % 2 == 1 {
+      false // GB12/GB13
+    } else {
+      true // GB999
+    }
+    if is_break && pos > off {
+      return Some(pos)
+    }
+    let cur_incb = @ucd.indic_conjunct_break_cp(cp)
+    match cur_incb {
+      Linker => incb_linker_seen = true
+      Extend => ()
+      Consonant | None => incb_linker_seen = false
+    }
+    if @ucd.is_extended_pictographic_cp(cp) {
+      gb11_state = 1
+    } else if gb11_state == 1 && p == Extend {
+      gb11_state = 1
+    } else if gb11_state == 1 && p == ZWJ {
+      gb11_state = 2
+    } else {
+      gb11_state = 0
+    }
+    if p == Regional_Indicator {
+      if is_break {
+        ri_count = 1
+      } else {
+        ri_count += 1
+      }
+    } else {
+      ri_count = 0
+    }
+    prev_p = p
+    pos = next_pos
+  }
+  Some(len)
+}
+
+///|
+/// Returns the previous UAX #29 Extended Grapheme Cluster boundary strictly
+/// before `offset` (in UTF-16 code units), or `None` when `offset <= 0`.
+/// Zero heap allocations.
+pub fn prev_grapheme_boundary(text : StringView, offset : Int32) -> Int32? {
+  let len = text.length()
+  if offset <= 0 || len == 0 {
+    return None
+  }
+  let off = if offset > len {
+    len
+  } else if is_mid_surrogate(text, offset) { offset - 1 } else { offset }
+  if off <= 0 {
+    return None
+  }
+  // O(1) zero-alloc fast path for simple standalone ASCII/CJK pairs
+  let (cp_prev, prev_off) = decode_utf16_prev(text, off)
+  if prev_off == 0 {
+    return Some(0)
+  }
+  if is_simple_standalone_cp(cp_prev) {
+    let (cp_before, _) = decode_utf16_prev(text, prev_off)
+    if is_simple_standalone_cp(cp_before) {
+      return Some(prev_off)
+    }
+  }
+  let anchor = find_gb_anchor(text, prev_off)
+  let mut cur = anchor
+  let mut last = anchor
+  while cur < off {
+    last = cur
+    match next_grapheme_boundary(text, cur) {
+      Some(n) => if n <= cur { break } else { cur = n }
+      None => break
+    }
+  }
+  Some(last)
+}
+
+///|
+/// Returns `true` iff `offset` is a valid UAX #29 Extended Grapheme Cluster
+/// boundary in `text` (in UTF-16 code units). Zero heap allocations.
+pub fn is_grapheme_boundary(text : StringView, offset : Int32) -> Bool {
+  let len = text.length()
+  if offset < 0 || offset > len {
+    return false
+  }
+  if offset == 0 || offset == len {
+    return true
+  }
+  if is_mid_surrogate(text, offset) {
+    return false
+  }
+  let (cp_prev, _) = decode_utf16_prev(text, offset)
+  let (cp_cur, _) = decode_utf16_at(text, offset)
+  if is_simple_standalone_cp(cp_prev) && is_simple_standalone_cp(cp_cur) {
+    return true
+  }
+  match prev_grapheme_boundary(text, offset) {
+    Some(p) => next_grapheme_boundary(text, p) == Some(offset)
+    None => false
+  }
+}
+
+///|
+/// Zero-allocation streaming iterator over UAX #29 Extended Grapheme Clusters.
+#@uni_gen.segment_iter(
+  mode="streaming",
+  next_boundary="next_grapheme_boundary",
+  noun="cluster",
+)
+struct GraphemeIter {
+  text : StringView
+  mut pos : Int32
+}
+
+///|
+/// Splits `text` into extended grapheme cluster `StringView` slices.
+pub fn graphemes(text : StringView) -> Array[StringView] {
+  let len = text.length()
+  if len == 0 {
+    return []
+  }
+  if all_simple_standalone(text) {
+    let out : Array[StringView] = Array(capacity=len)
+    for i in 0..<len {
+      out.push(text[i:i + 1])
+    }
+    return out
+  }
+  let cps : Array[Int32] = Array(capacity=len)
+  let offs : Array[Int32] = Array(capacity=len + 1)
+  let mut off = 0
+  for ch in text {
+    let cp = ch.to_int()
+    cps.push(cp)
+    offs.push(off)
+    off += if cp > 0xFFFF { 2 } else { 1 }
+  }
+  offs.push(off)
+  let breaks = grapheme_breaks_cps(cps[:])
+  let out : Array[StringView] = []
+  let mut start = 0
+  for i in 1..<cps.length() {
+    if breaks[i] {
+      out.push(text[offs[start]:offs[i]])
+      start = i
+    }
+  }
+  out.push(text[offs[start]:off])
+  out
+}
+
+///|
+/// Returns UTF-16 code unit boundary offsets for extended grapheme clusters in
+/// `text`, including `0` and `text.length()`. Returns `[]` for empty text.
+pub fn grapheme_boundaries(text : StringView) -> Array[Int32] {
+  let len = text.length()
+  if len == 0 {
+    return []
+  }
+  if all_simple_standalone(text) {
+    let offs : Array[Int32] = Array(capacity=len + 1)
+    for i in 0..<=len {
+      offs.push(i)
+    }
+    return offs
+  }
+  let cps : Array[Int32] = Array(capacity=len)
+  let offs : Array[Int32] = Array(capacity=len + 1)
+  let mut off = 0
+  for ch in text {
+    let cp = ch.to_int()
+    cps.push(cp)
+    offs.push(off)
+    off += if cp > 0xFFFF { 2 } else { 1 }
+  }
+  offs.push(off)
+  let breaks = grapheme_breaks_cps(cps[:])
+  let out : Array[Int32] = []
+  for i in 0..<=cps.length() {
+    if breaks[i] {
+      out.push(offs[i])
+    }
+  }
+  out
+}
+
+///|
+/// Windowed grapheme boundary query over a slice of scalar values representing
+/// a local window inside a larger document (e.g. a Rope/PieceTree).
+///
+/// `pos` is a scalar index inside `window`. When `has_prefix` or `has_suffix`
+/// is true, returns `None` if the boundary depends on text outside the window
+/// (so the caller can widen the window and retry). Returns
+/// `Some((prev_boundary, next_boundary, is_boundary_at_pos))` in window-local
+/// scalar indices.
+pub fn grapheme_neighbors_window(
+  window : ArrayView[Int32],
+  pos : Int32,
+  has_prefix : Bool,
+  has_suffix : Bool,
+) -> (Int32, Int32, Bool)? {
+  let n = window.length()
+  if n == 0 {
+    return Some((0, 0, true))
+  }
+  if pos < 0 || pos > n {
+    return None
+  }
+  // Zero-alloc fast path for adjacent simple standalone scalars
+  if pos > 0 && pos < n {
+    if is_simple_standalone_cp(window[pos - 1]) &&
+      is_simple_standalone_cp(window[pos]) {
+      let prev = if pos >= 2 && is_simple_standalone_cp(window[pos - 2]) {
+        pos - 1
+      } else if pos == 1 && !has_prefix { 0 } else { -1 }
+      let next = if pos + 1 < n && is_simple_standalone_cp(window[pos + 1]) {
+        pos + 1
+      } else if pos + 1 == n && !has_suffix { n } else { -1 }
+      if prev >= 0 && next >= 0 {
+        return Some((prev, next, true))
+      }
+    }
+  }
+  // Conservative context-insufficiency check for stateful rules (GB9c/GB11/GB12-13)
+  if has_prefix {
+    let p0 = grapheme_break_property_cp(window[0])
+    if p0 == Extend ||
+      p0 == ZWJ ||
+      p0 == Regional_Indicator ||
+      p0 == LF ||
+      @ucd.indic_conjunct_break_cp(window[0]) != None {
+      return None
+    }
+  }
+  let breaks = grapheme_breaks_cps(window)
+  let mut prev = pos
+  if pos > 0 {
+    prev = pos - 1
+    while prev > 0 && !breaks[prev] {
+      prev -= 1
+    }
+    if prev == 0 && has_prefix {
+      return None
+    }
+  } else if has_prefix {
+    return None
+  }
+  let mut next = pos
+  if pos < n {
+    next = pos + 1
+    while next < n && !breaks[next] {
+      next += 1
+    }
+    if next == n && has_suffix {
+      return None
+    }
+  } else if has_suffix {
+    return None
+  }
+  Some((prev, next, breaks[pos]))
+}

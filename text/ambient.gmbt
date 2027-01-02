@@ -1,0 +1,164 @@
+///|
+/// Concrete rigid-head `NamedTuple` bundling all four ambient typography and
+/// locale capabilities (usable directly with `given ctx : TypographyCtx = ...`).
+pub type TypographyCtx = #(
+  locale : @case.CaseLocale,
+  ambiguous : @width.AmbiguousWidth,
+  lb : @linebreak.LineBreakOptions,
+  dir : @bidi.BaseDirection,
+)
+
+///|
+/// Returns the standard default typography configuration (`Root` locale,
+/// `Narrow` East Asian ambiguous width, default UAX #14 line breaking, and
+/// `Auto` BiDi paragraph direction).
+pub fn default_typography() -> #(
+  locale : @case.CaseLocale,
+  ambiguous : @width.AmbiguousWidth,
+  lb : @linebreak.LineBreakOptions,
+  dir : @bidi.BaseDirection,
+) {
+  #(
+    locale = @case.CaseLocale::Root,
+    ambiguous = @width.AmbiguousWidth::Narrow,
+    lb = @linebreak.LineBreakOptions::default(),
+    dir = @bidi.BaseDirection::Auto,
+  )
+}
+
+///|
+/// Full Unicode lowercase mapping threaded with ambient `CaseLocale`.
+pub fn lowercase(text : StringView) using (
+  locale : @case.CaseLocale,
+) -> String {
+  @case.to_lowercase(text, locale~)
+}
+
+///|
+/// Full Unicode uppercase mapping threaded with ambient `CaseLocale`.
+pub fn uppercase(text : StringView) using (
+  locale : @case.CaseLocale,
+) -> String {
+  @case.to_uppercase(text, locale~)
+}
+
+///|
+/// Full Unicode word-based titlecase mapping threaded with ambient `CaseLocale`.
+pub fn titlecase(text : StringView) using (
+  locale : @case.CaseLocale,
+) -> String {
+  @case.to_titlecase(text, locale~)
+}
+
+///|
+/// Full Unicode case folding threaded with ambient `CaseLocale` (honors
+/// Turkish `I -> ı` and `İ -> i` when `locale` is `Turkish`).
+pub fn casefold(text : StringView) using (locale : @case.CaseLocale) -> String {
+  @case.to_casefold(text, locale~)
+}
+
+///|
+/// Locale-aware caseless equality threaded with ambient `CaseLocale`.
+pub fn caseless_equal(a : StringView, b : StringView) using (
+  locale : @case.CaseLocale,
+) -> Bool {
+  @case.to_casefold(a, locale~) == @case.to_casefold(b, locale~)
+}
+
+///|
+/// Terminal column display width of `text` threaded with ambient `AmbiguousWidth`.
+pub fn display_width(text : StringView) using (
+  ambiguous : @width.AmbiguousWidth,
+) -> Int32 {
+  @width.str_width(text, ambiguous~)
+}
+
+///|
+/// Terminal column display width of a single Unicode scalar threaded with
+/// ambient `AmbiguousWidth`.
+pub fn char_display_width(ch : Char) using (
+  ambiguous : @width.AmbiguousWidth,
+) -> Int32 {
+  @width.char_width(ch, ambiguous~)
+}
+
+///|
+/// Terminal column display width of a single extended grapheme cluster threaded
+/// with ambient `AmbiguousWidth`.
+pub fn grapheme_display_width(cluster : StringView) using (
+  ambiguous : @width.AmbiguousWidth,
+) -> Int32 {
+  @width.grapheme_width(cluster, ambiguous~)
+}
+
+///|
+/// Computes UAX #14 line break opportunities threaded with ambient
+/// `LineBreakOptions`.
+pub fn ambient_line_breaks(text : StringView) using (
+  lb : @linebreak.LineBreakOptions,
+) -> Array[LineBreakPoint] {
+  let raw = @linebreak.line_breaks(text, options=lb)
+  let out : Array[LineBreakPoint] = Array(capacity=raw.length())
+  for pair in raw {
+    out.push({ offset: pair.0, kind: pair.1, })
+  }
+  out
+}
+
+///|
+/// Opens a streaming UAX #14 line break iterator threaded with ambient
+/// `LineBreakOptions`.
+pub fn ambient_line_break_iter(text : StringView) using (
+  lb : @linebreak.LineBreakOptions,
+) -> @linebreak.LineBreakIter {
+  @linebreak.LineBreakIter::new(text, options=lb)
+}
+
+///|
+/// Resolves UAX #9 paragraph BiDi levels threaded with ambient `BaseDirection`.
+pub fn resolve_bidi(text : StringView) using (
+  dir : @bidi.BaseDirection,
+) -> @bidi.ParagraphBidi {
+  @bidi.resolve_paragraph(text, base_dir=dir)
+}
+
+///|
+/// Resolves visual BiDi runs (UTF-16 offsets) for the full paragraph threaded
+/// with ambient `BaseDirection`.
+pub fn visual_runs_utf16(text : StringView) using (
+  dir : @bidi.BaseDirection,
+) -> Array[@bidi.VisualRun] {
+  let bidi = @bidi.resolve_paragraph(text, base_dir=dir)
+  bidi.visual_runs_utf16(0, text.length())
+}
+
+///|
+/// Combined zero-drilling paragraph analysis consuming all four ambient
+/// capabilities (`CaseLocale`, `AmbiguousWidth`, `LineBreakOptions`,
+/// `BaseDirection`) and returning a structured `NamedTuple`.
+pub fn analyze_paragraph(text : StringView) using (
+  locale : @case.CaseLocale,
+  ambiguous : @width.AmbiguousWidth,
+  lb : @linebreak.LineBreakOptions,
+  dir : @bidi.BaseDirection,
+) -> #(
+  width : Int32,
+  graphemes : Int32,
+  is_pure_ltr : Bool,
+  base_level : Int32,
+  break_count : Int32,
+  folded : String,
+) {
+  let stats = profile_text[#(width : true, graphemes : true)](text)
+  let bidi = resolve_bidi(text)
+  let breaks = ambient_line_breaks(text)
+  let folded = casefold(text)
+  #(
+    width = stats.width,
+    graphemes = stats.graphemes,
+    is_pure_ltr = bidi.is_pure_ltr,
+    base_level = bidi.base_level,
+    break_count = breaks.length(),
+    folded = folded,
+  )
+}
